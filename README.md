@@ -1,5 +1,9 @@
 # TwinDisk
 
+![License](https://img.shields.io/badge/License-GPLv3-blue.svg)
+![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)
+![Development](https://img.shields.io/badge/Development-AI--Assisted-lightgrey.svg)
+
 **TwinDisk** is a lightweight, high-performance native Win32 C++20 single-folder synchronizer engineered for local drives and high-latency SMB/VPN network shares (such as `Z:\`), with zero external runtime dependencies and zero reliance on `explorer.exe`.
 
 Licensed under the **GNU General Public License v3.0 (GPLv3)**.
@@ -65,6 +69,12 @@ The installer uses a fixed `AppId` GUID, `UsePreviousAppDir=yes`, and `CloseAppl
 
 ---
 
-## License
+## Scope & Maintenance
 
-This project is licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See the `LICENSE` file in your repository for full license terms.
+**TwinDisk** is a personal **"scratch your own itch"** project built primarily for my own daily use on older hardware, and the current release already covers everything I need. I'm sharing it under **GPLv3** in the hope that others find it useful too.
+
+You are very welcome to share feedback, report bugs, or fork the repository to adapt it to your own workflow — just keep in mind that future updates and fixes will mainly follow my own day-to-day needs and available time rather than a public feature roadmap.
+
+## 📄 License
+
+Distributed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
