@@ -1,11 +1,70 @@
-<div align="center">
+# TwinDisk
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**TwinDisk** is a lightweight, high-performance native Win32 C++20 single-folder synchronizer engineered for local drives and high-latency SMB/VPN network shares (such as `Z:\`), with zero external runtime dependencies and zero reliance on `explorer.exe`.
 
-  <h1>Built with AI Studio</h2>
+Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Key Features
 
-</div>
+- **Pure Native Win32 C++20 (Zero Dependencies):** Built exclusively with standard Win32 APIs (`user32`, `gdi32`, `comctl32` v6 Visual Styles, `shell32`, `advapi32`). No Qt, wxWidgets, MFC, .NET, or external DLLs.
+- **No `explorer.exe` Dependency:** Designed to run reliably even in minimal or alternative Windows shells. Never calls `SHBrowseForFolder`, `IFileOpenDialog`, `SHFileOperation`, or `IShellFolder`.
+  - Direct editable path boxes with `WM_DROPFILES` Drag & Drop support.
+  - Command-line support: `TwinDisk.exe "<left_dir>" "<right_dir>"`.
+  - Custom pure-Win32 modal folder picker powered by `GetLogicalDriveStringsW` and `FindFirstFileExW`.
+- **Fast Non-Recursive Parallel Scanner (VPN / SMB Optimized):**
+  - Scans Left and Right folders simultaneously on parallel threads using `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`), skipping subdirectories and avoiding shell icon extraction latency.
+  - 2-second timestamp tolerance (`20000000` 100ns units) to avoid false diffs between local NTFS and remote SMB shares.
+- **Interactive Filtering & Dynamic Extension Bar:**
+  - Status toggle buttons (`L->R`, `Equal`, `Diff`, `R->L`) plus `Duplicates` and `Singles` toggles.
+  - **Asymmetric (Mirror) mode** to mark orphan files on the right for deletion (`X`).
+  - **Dynamic extension toggle bar** automatically generated from the unique file extensions found in the scanned folders (with `[ All ]` toggle and automatic multi-row wrapping).
+  - Virtual `ListView` (`LVS_OWNERDATA`) with `NM_CUSTOMDRAW` color coding and click / `Space` action cycling (`->` / `<-` / `Ignore`).
+- **4-Thread Parallel Copy Engine:**
+  - Synchronizes **only the currently visible, filtered files** with active actions.
+  - Uses a 4-worker thread pool with `CopyFileExW` (`COPY_FILE_NO_BUFFERING` for files > 10 MB, with automatic fallback) and exact `SetFileTime` timestamp preservation.
+- **Multilingual UI (6 Languages):**
+  - Built-in support for **English**, **Français**, **Italiano**, **Español**, **Deutsch**, and **Svenska**.
+  - Automatically detects the Windows UI language on first launch and persists user selection in `HKCU\Software\TwinDisk`.
+
+---
+
+## Building from Source
+
+### Prerequisites
+- Windows 10 / 11 (x64)
+- Visual Studio 2022 (or Build Tools for Visual Studio) with the **Desktop development with C++** workload
+
+### Compile Portable Executable (MSVC x64)
+Open **x64 Native Tools Command Prompt for VS** and run:
+
+```cmd
+cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib
+```
+
+### Automated Builds, Installer & Upgrades (GitHub Actions)
+The included workflow (`.github/workflows/build.yml`) runs on `windows-latest` and produces:
+1. **`TwinDisk.exe`** (portable 64-bit binary with embedded Win32 `VERSIONINFO`).
+2. **`TwinDisk-Setup-<version>.exe`** (Inno Setup 6 installer in all 6 languages).
+
+The installer uses a fixed `AppId` GUID, `UsePreviousAppDir=yes`, and `CloseApplications=yes` so running a newer installer automatically upgrades an existing TwinDisk installation in place while preserving its install location.
+
+- Pushing to `main`/`master` generates version `1.0.<run_number>`.
+- Pushing a version tag (e.g., `git tag v1.2.0 && git push origin v1.2.0`) compiles version `1.2.0` and automatically publishes a GitHub Release with both the portable executable and the installer attached.
+
+---
+
+## Usage
+
+1. Enter, drag & drop, or browse (`...`) for the **Left** and **Right** folders.
+2. Click **Compare (F5)** (or press `F5` / `Enter`).
+3. Use the **Show** filters, **Asymmetric (Mirror)** option, and **Extension** buttons to narrow down the files to sync.
+4. Click any row (or press `Space`) to manually override an individual file's sync direction (`->`, `<-`, `Ignore`).
+5. Click **Synchronize** to execute the operation across the currently visible filtered files.
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See the `LICENSE` file in your repository for full license terms.

@@ -1,0 +1,6 @@
+{
+  "name": "TwinDisk",
+  "description": "Applicazione Win32 nativa C++20 per la sincronizzazione ad alte prestazioni di due cartelle su unità locali e di rete SMB/VPN.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
