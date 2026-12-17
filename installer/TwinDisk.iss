@@ -17,6 +17,7 @@ DefaultGroupName=TwinDisk
 ; Reuse previous install folder automatically on upgrade
 UsePreviousAppDir=yes
 UsePreviousGroup=yes
+UsePreviousPrivileges=yes
 ; Gracefully close running TwinDisk.exe before replacing binary during upgrade
 CloseApplications=yes
 RestartApplications=yes
@@ -57,3 +58,65 @@ Name: "{autodesktop}\TwinDisk"; Filename: "{app}\TwinDisk.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\TwinDisk.exe"; Description: "{cm:LaunchProgram,TwinDisk}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function GetInstalledTwinDiskVersion(var VersionOut: String): Boolean;
+var
+  UninstKey: String;
+begin
+  UninstKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7E4E8A2-5D3B-4C7A-9F1E-8A4C2D6E1B90}_is1';
+  Result := RegQueryStringValue(HKCU, UninstKey, 'DisplayVersion', VersionOut);
+  if not Result then
+    Result := RegQueryStringValue(HKLM, UninstKey, 'DisplayVersion', VersionOut);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  InstalledStr: String;
+  InstalledVer, NewVer: Int64;
+  Cmp: Integer;
+begin
+  Result := True;
+  if WizardSilent() then
+    Exit;
+
+  if GetInstalledTwinDiskVersion(InstalledStr) then
+  begin
+    if StrToVersion(InstalledStr, InstalledVer) and StrToVersion('{#MyAppVersion}', NewVer) then
+    begin
+      Cmp := ComparePackedVersion(InstalledVer, NewVer);
+      if Cmp < 0 then
+      begin
+        if MsgBox(
+          'TwinDisk ' + InstalledStr + ' is already installed.' + #13#10 +
+          'Do you want to upgrade it to version {#MyAppVersion}?',
+          mbConfirmation, MB_YESNO) = IDNO then
+          Result := False;
+      end
+      else if Cmp = 0 then
+      begin
+        if MsgBox(
+          'TwinDisk ' + InstalledStr + ' is already installed.' + #13#10 +
+          'Do you want to reinstall / repair this version?',
+          mbConfirmation, MB_YESNO) = IDNO then
+          Result := False;
+      end
+      else
+      begin
+        if MsgBox(
+          'A newer version of TwinDisk (' + InstalledStr + ') is already installed.' + #13#10 +
+          'Do you want to downgrade to version {#MyAppVersion}?',
+          mbConfirmation, MB_YESNO) = IDNO then
+          Result := False;
+      end;
+    end
+    else
+    begin
+      if MsgBox(
+        'TwinDisk (' + InstalledStr + ') is already installed.' + #13#10 +
+        'Do you want to continue with installation of {#MyAppVersion}?',
+        mbConfirmation, MB_YESNO) = IDNO then
+        Result := False;
+    end;
+  end;
+end;

@@ -813,8 +813,11 @@ struct AppState {
     HWND      hMain = nullptr;
     HFONT     hFont = nullptr;
     HFONT     hFontBold = nullptr;
+    HBRUSH    hBrushDarkBg = nullptr;
+    HBRUSH    hBrushDarkEdit = nullptr;
     int       dpi = 96;
     Lang      lang = Lang::EN;
+    bool      darkMode = false;
 
     // Row 1 Controls
     HWND hEditLeft = nullptr;
@@ -917,6 +920,74 @@ void SaveLanguagePreference(Lang lang) {
         RegSetValueExW(hKey, REG_VAL_LANG, 0, REG_SZ, reinterpret_cast<const BYTE*>(code), bytes);
         RegCloseKey(hKey);
     }
+}
+
+constexpr COLORREF DARK_BG_COLOR   = RGB(32, 32, 32);
+constexpr COLORREF DARK_EDIT_COLOR = RGB(45, 45, 45);
+constexpr COLORREF DARK_TEXT_COLOR = RGB(240, 240, 240);
+
+bool IsWindowsDarkModeEnabled() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            0, KEY_READ, &hKey) == ERROR_SUCCESS)
+    {
+        DWORD val = 1;
+        DWORD size = sizeof(val);
+        DWORD type = 0;
+        const LONG res = RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, &type, reinterpret_cast<LPBYTE>(&val), &size);
+        RegCloseKey(hKey);
+        if (res == ERROR_SUCCESS && type == REG_DWORD) {
+            return val == 0;
+        }
+    }
+    return false;
+}
+
+void ApplyDwmDarkTitleBar(HWND hwnd, bool dark) {
+    using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    static DwmSetAttrFn pDwmSetAttr = []() -> DwmSetAttrFn {
+        HMODULE hMod = LoadLibraryW(L"dwmapi.dll");
+        if (!hMod) return nullptr;
+        return reinterpret_cast<DwmSetAttrFn>(reinterpret_cast<void*>(GetProcAddress(hMod, "DwmSetWindowAttribute")));
+    }();
+    if (!pDwmSetAttr || !hwnd) return;
+    const BOOL val = dark ? TRUE : FALSE;
+    // Attribute 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+ & Win11), 19 = older Win10
+    if (FAILED(pDwmSetAttr(hwnd, 20, &val, sizeof(val)))) {
+        pDwmSetAttr(hwnd, 19, &val, sizeof(val));
+    }
+}
+
+void ApplyUxTheme(HWND hwnd, const wchar_t* subApp, const wchar_t* subId) {
+    using SetThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    static SetThemeFn pSetTheme = []() -> SetThemeFn {
+        HMODULE hMod = LoadLibraryW(L"uxtheme.dll");
+        if (!hMod) return nullptr;
+        return reinterpret_cast<SetThemeFn>(reinterpret_cast<void*>(GetProcAddress(hMod, "SetWindowTheme")));
+    }();
+    if (pSetTheme && hwnd) {
+        pSetTheme(hwnd, subApp, subId);
+    }
+}
+
+void ApplyListViewTheme(HWND hLv, bool dark) {
+    if (!hLv) return;
+    if (dark) {
+        ApplyUxTheme(hLv, L"DarkMode_Explorer", nullptr);
+        ApplyUxTheme(ListView_GetHeader(hLv), L"DarkMode_ItemsView", nullptr);
+        ListView_SetBkColor(hLv, DARK_BG_COLOR);
+        ListView_SetTextBkColor(hLv, DARK_BG_COLOR);
+        ListView_SetTextColor(hLv, DARK_TEXT_COLOR);
+    } else {
+        ApplyUxTheme(hLv, L"Explorer", nullptr);
+        ApplyUxTheme(ListView_GetHeader(hLv), nullptr, nullptr);
+        ListView_SetBkColor(hLv, GetSysColor(COLOR_WINDOW));
+        ListView_SetTextBkColor(hLv, GetSysColor(COLOR_WINDOW));
+        ListView_SetTextColor(hLv, GetSysColor(COLOR_WINDOWTEXT));
+    }
+    InvalidateRect(hLv, nullptr, TRUE);
 }
 
 // -----------------------------------------------------------------------------
@@ -1437,11 +1508,28 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             PickerLayout(*st, LOWORD(lParam), HIWORD(lParam));
         }
         return 0;
-    case WM_CTLCOLORSTATIC: {
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN: {
         HDC hdc = reinterpret_cast<HDC>(wParam);
+        if (g_app.darkMode) {
+            SetBkMode(hdc, TRANSPARENT);
+            SetBkColor(hdc, DARK_BG_COLOR);
+            SetTextColor(hdc, DARK_TEXT_COLOR);
+            return reinterpret_cast<LRESULT>(g_app.hBrushDarkBg);
+        }
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
         return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        if (g_app.darkMode) {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetBkColor(hdc, DARK_EDIT_COLOR);
+            SetTextColor(hdc, DARK_TEXT_COLOR);
+            return reinterpret_cast<LRESULT>(g_app.hBrushDarkEdit);
+        }
+        break;
     }
     case WM_COMMAND:
         if (!st) break;
@@ -1555,6 +1643,17 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
 
     for (HWND hCtrl : { st.hEditPath, st.hBtnGo, st.hBtnUp, st.hList, st.hLblSelected, st.hBtnOk, st.hBtnCancel }) {
         SendMessageW(hCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
+    }
+
+    if (g_app.darkMode) {
+        SetClassLongPtrW(st.hDlg, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg));
+        ApplyDwmDarkTitleBar(st.hDlg, true);
+        ApplyUxTheme(st.hEditPath, L"DarkMode_CFD", nullptr);
+        ApplyUxTheme(st.hBtnGo, L"DarkMode_Explorer", nullptr);
+        ApplyUxTheme(st.hBtnUp, L"DarkMode_Explorer", nullptr);
+        ApplyUxTheme(st.hBtnOk, L"DarkMode_Explorer", nullptr);
+        ApplyUxTheme(st.hBtnCancel, L"DarkMode_Explorer", nullptr);
+        ApplyListViewTheme(st.hList, true);
     }
 
     SetWindowSubclass(st.hEditPath, PickerEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&st));
@@ -2004,6 +2103,7 @@ void RebuildExtensionBar(const std::vector<std::wstring>& uniqueExts) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(eb.id)),
             g_app.hInst, nullptr);
         SendMessageW(eb.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
+        ApplyUxTheme(eb.hwnd, g_app.darkMode ? L"DarkMode_Explorer" : nullptr, nullptr);
         g_app.extButtons.push_back(std::move(eb));
     }
 
@@ -2337,7 +2437,7 @@ void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
     const int x1 = x0 + ScaleDpi(14);
 
     if (ctrlId == IDC_BTN_SHOW_L2R) {
-        const COLORREF col = RGB(0, 140, 0);
+        const COLORREF col = g_app.darkMode ? RGB(80, 210, 100) : RGB(0, 140, 0);
         HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0, cy, nullptr);
@@ -2348,7 +2448,7 @@ void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
     } else if (ctrlId == IDC_BTN_SHOW_R2L) {
-        const COLORREF col = RGB(0, 85, 205);
+        const COLORREF col = g_app.darkMode ? RGB(90, 165, 255) : RGB(0, 85, 205);
         HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x1, cy, nullptr);
@@ -2359,7 +2459,7 @@ void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
     } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        const COLORREF col = RGB(60, 60, 60);
+        const COLORREF col = g_app.darkMode ? RGB(190, 190, 190) : RGB(60, 60, 60);
         HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
@@ -2369,7 +2469,7 @@ void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
     } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
-        const COLORREF col = RGB(205, 0, 0);
+        const COLORREF col = g_app.darkMode ? RGB(255, 95, 95) : RGB(205, 0, 0);
         HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
@@ -2403,14 +2503,15 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
             return CDRF_DODEFAULT;
         }
 
-        COLORREF textCol = GetSysColor(COLOR_WINDOWTEXT);
+        const bool dark = g_app.darkMode;
+        COLORREF textCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT);
         switch (item.action) {
-        case SyncAction::CopyL2R:     textCol = RGB(0, 128, 0);   break;
-        case SyncAction::CopyR2L:     textCol = RGB(0, 80, 200);  break;
-        case SyncAction::Conflict:    textCol = RGB(205, 0, 0);   break;
-        case SyncAction::DeleteRight: textCol = RGB(150, 0, 0);   break;
-        case SyncAction::Equal:       textCol = RGB(95, 95, 95);  break;
-        case SyncAction::Ignore:      textCol = RGB(145, 145, 145); break;
+        case SyncAction::CopyL2R:     textCol = dark ? RGB(80, 210, 100)  : RGB(0, 128, 0);   break;
+        case SyncAction::CopyR2L:     textCol = dark ? RGB(90, 165, 255)  : RGB(0, 80, 200);  break;
+        case SyncAction::Conflict:    textCol = dark ? RGB(255, 95, 95)   : RGB(205, 0, 0);   break;
+        case SyncAction::DeleteRight: textCol = dark ? RGB(255, 70, 70)   : RGB(150, 0, 0);   break;
+        case SyncAction::Equal:       textCol = dark ? RGB(170, 170, 170) : RGB(95, 95, 95);  break;
+        case SyncAction::Ignore:      textCol = dark ? RGB(125, 125, 125) : RGB(145, 145, 145); break;
         }
 
         if (cd->iSubItem == 3) {
@@ -2426,8 +2527,8 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
             cd->clrText = textCol;
         } else {
             cd->clrText = (item.action == SyncAction::Ignore)
-                ? RGB(145, 145, 145)
-                : GetSysColor(COLOR_WINDOWTEXT);
+                ? (dark ? RGB(125, 125, 125) : RGB(145, 145, 145))
+                : (dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT));
         }
         return CDRF_DODEFAULT;
     }
@@ -2633,11 +2734,51 @@ void CreateMainControls(HWND hwnd) {
     UpdateStatusLabel();
 }
 
+void ApplyMainTheme() {
+    const bool dark = g_app.darkMode;
+    SetClassLongPtrW(
+        g_app.hMain,
+        GCLP_HBRBACKGROUND,
+        dark ? reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg) : static_cast<LONG_PTR>(COLOR_3DFACE + 1));
+    ApplyDwmDarkTitleBar(g_app.hMain, dark);
+
+    const wchar_t* btnTheme = dark ? L"DarkMode_Explorer" : nullptr;
+    const wchar_t* editTheme = dark ? L"DarkMode_CFD" : nullptr;
+
+    ApplyUxTheme(g_app.hEditLeft, editTheme, nullptr);
+    ApplyUxTheme(g_app.hEditRight, editTheme, nullptr);
+    ApplyUxTheme(g_app.hCmbLang, editTheme, nullptr);
+
+    for (HWND btn : {
+        g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
+        g_app.hBtnCompare, g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
+        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
+    }) {
+        ApplyUxTheme(btn, btnTheme, nullptr);
+    }
+    for (const auto& eb : g_app.extButtons) {
+        ApplyUxTheme(eb.hwnd, btnTheme, nullptr);
+    }
+
+    // Disable uxtheme on Checkbox/GroupBox in dark mode so WM_CTLCOLORSTATIC paints crisp light text
+    if (dark) {
+        ApplyUxTheme(g_app.hChkAsymmetric, L"", L"");
+        ApplyUxTheme(g_app.hGrpShow, L"", L"");
+    } else {
+        ApplyUxTheme(g_app.hChkAsymmetric, nullptr, nullptr);
+        ApplyUxTheme(g_app.hGrpShow, nullptr, nullptr);
+    }
+
+    ApplyListViewTheme(g_app.hListView, dark);
+    RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
         g_app.hMain = hwnd;
         CreateMainControls(hwnd);
+        ApplyMainTheme();
         return 0;
 
     case WM_GETMINMAXINFO: {
@@ -2651,11 +2792,40 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         LayoutControls();
         return 0;
 
-    case WM_CTLCOLORSTATIC: {
+    case WM_SETTINGCHANGE: {
+        if (lParam != 0 && wcscmp(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0) {
+            const bool newDark = IsWindowsDarkModeEnabled();
+            if (newDark != g_app.darkMode) {
+                g_app.darkMode = newDark;
+                ApplyMainTheme();
+            }
+        }
+        return 0;
+    }
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN: {
         HDC hdc = reinterpret_cast<HDC>(wParam);
+        if (g_app.darkMode) {
+            SetBkMode(hdc, TRANSPARENT);
+            SetBkColor(hdc, DARK_BG_COLOR);
+            SetTextColor(hdc, DARK_TEXT_COLOR);
+            return reinterpret_cast<LRESULT>(g_app.hBrushDarkBg);
+        }
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
         return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
+    }
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        if (g_app.darkMode) {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetBkColor(hdc, DARK_EDIT_COLOR);
+            SetTextColor(hdc, DARK_TEXT_COLOR);
+            return reinterpret_cast<LRESULT>(g_app.hBrushDarkEdit);
+        }
+        break;
     }
 
     case WM_DROPFILES: {
@@ -2962,6 +3132,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
 
     g_app.hInst = hInstance;
     g_app.lang = DetectInitialLanguage();
+    g_app.darkMode = IsWindowsDarkModeEnabled();
+    g_app.hBrushDarkBg = CreateSolidBrush(DARK_BG_COLOR);
+    g_app.hBrushDarkEdit = CreateSolidBrush(DARK_EDIT_COLOR);
 
     HDC hdcScreen = GetDC(nullptr);
     g_app.dpi = GetDeviceCaps(hdcScreen, LOGPIXELSY);
@@ -3043,5 +3216,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
 
     if (g_app.hFont) DeleteObject(g_app.hFont);
     if (g_app.hFontBold) DeleteObject(g_app.hFontBold);
+    if (g_app.hBrushDarkBg) DeleteObject(g_app.hBrushDarkBg);
+    if (g_app.hBrushDarkEdit) DeleteObject(g_app.hBrushDarkEdit);
     return static_cast<int>(msg.wParam);
 }

@@ -108,17 +108,10 @@ jobs:
         run: |
           & "${{ steps.inno.outputs.iscc }}" "/DMyAppVersion=${{ steps.ver.outputs.win_version }}" "installer\TwinDisk.iss"
 
-      - name: Upload Portable TwinDisk.exe Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: TwinDisk-portable-${{ steps.ver.outputs.app_version }}
-          path: build/TwinDisk.exe
-          if-no-files-found: error
-
       - name: Upload TwinDisk Setup Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TwinDisk-installer-${{ steps.ver.outputs.app_version }}
+          name: TwinDisk-Setup-${{ steps.ver.outputs.app_version }}
           path: build/TwinDisk-Setup-*.exe
           if-no-files-found: error
 
@@ -128,5 +121,4 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            build/TwinDisk.exe
             build/TwinDisk-Setup-*.exe

@@ -48,14 +48,12 @@ cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /DUNICODE /D_UNICODE main.cpp /Fe:Tw
 ```
 
 ### Automated Builds, Installer & Upgrades (GitHub Actions)
-The included workflow (`.github/workflows/build.yml`) runs on `windows-latest` and produces:
-1. **`TwinDisk.exe`** (portable 64-bit binary with embedded Win32 `VERSIONINFO`).
-2. **`TwinDisk-Setup-<version>.exe`** (Inno Setup 6 installer in all 6 languages).
+The included workflow (`.github/workflows/build.yml`) runs on `windows-latest`, compiles `TwinDisk.exe` with embedded Win32 `VERSIONINFO`, and builds **`TwinDisk-Setup-<version>.exe`** (Inno Setup 6 installer in all 6 languages).
 
-The installer uses a fixed `AppId` GUID, `UsePreviousAppDir=yes`, and `CloseApplications=yes` so running a newer installer automatically upgrades an existing TwinDisk installation in place while preserving its install location.
+The installer uses a fixed `AppId` GUID, detects any previously installed version in the Windows Registry, preserves the existing installation folder (`UsePreviousAppDir=yes`) and scope (`UsePreviousPrivileges=yes`), and closes any running instance (`CloseApplications=yes`) for clean in-place upgrades.
 
 - Pushing to `main`/`master` generates version `1.0.<run_number>`.
-- Pushing a version tag (e.g., `git tag v1.2.0 && git push origin v1.2.0`) compiles version `1.2.0` and automatically publishes a GitHub Release with both the portable executable and the installer attached.
+- Pushing a version tag (e.g., `git tag v1.2.0 && git push origin v1.2.0`) compiles version `1.2.0` and automatically publishes a GitHub Release with `TwinDisk-Setup-1.2.0.0.exe` attached.
 
 ---
 
