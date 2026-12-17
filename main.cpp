@@ -2887,11 +2887,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const LangStrings& tr = Tr();
             wchar_t hdr[128]{};
             swprintf_s(hdr, tr.msgSyncWarnFmt, summary.errorCount);
-            std::wstring msg(hdr);
+            std::wstring errText(hdr);
             for (const auto& e : summary.errors) {
-                msg += L"- " + e + L"\n";
+                errText += L"- " + e + L"\n";
             }
-            MessageBoxW(hwnd, msg.c_str(), tr.msgSyncWarnTitle, MB_ICONWARNING | MB_OK);
+            MessageBoxW(hwnd, errText.c_str(), tr.msgSyncWarnTitle, MB_ICONWARNING | MB_OK);
         }
 
         StartCompare();
