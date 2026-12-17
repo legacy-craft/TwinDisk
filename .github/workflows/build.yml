@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve semantic and Windows file version
         id: ver
@@ -34,7 +36,13 @@ jobs:
           } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
             $ver = "${{ github.ref_name }}".TrimStart('v')
           } else {
-            $ver = "1.0.${{ github.run_number }}"
+            $latestTag = git describe --tags --match "v*" --abbrev=0 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($latestTag)) {
+              $base = $latestTag.Trim().TrimStart('v')
+            } else {
+              $base = "1.0"
+            }
+            $ver = "$base.${{ github.run_number }}"
           }
 
           # Normalize to 4-part numeric version for Windows VERSIONINFO (Major.Minor.Patch.Build)
@@ -53,12 +61,14 @@ jobs:
         with:
           arch: x64
 
-      - name: Generate Win32 VERSIONINFO resource & compile TwinDisk.exe
+      - name: Generate Win32 icon & VERSIONINFO resource and compile TwinDisk.exe
         shell: cmd
         run: |
           mkdir build
+          copy /Y installer\twindisk.ico build\twindisk.ico
           (
             echo #include ^<winver.h^>
+            echo 101 ICON "twindisk.ico"
             echo VS_VERSION_INFO VERSIONINFO
             echo FILEVERSION ${{ steps.ver.outputs.win_version_comma }}
             echo PRODUCTVERSION ${{ steps.ver.outputs.win_version_comma }}
@@ -106,7 +116,7 @@ jobs:
       - name: Build TwinDisk Installer (.exe) with upgrade support
         shell: pwsh
         run: |
-          & "${{ steps.inno.outputs.iscc }}" "/DMyAppVersion=${{ steps.ver.outputs.win_version }}" "installer\TwinDisk.iss"
+          & "${{ steps.inno.outputs.iscc }}" "/DMyAppVersion=${{ steps.ver.outputs.app_version }}" "/DMyWinVersion=${{ steps.ver.outputs.win_version }}" "installer\TwinDisk.iss"
 
       - name: Upload TwinDisk Setup Installer Artifact
         uses: actions/upload-artifact@v4

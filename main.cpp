@@ -56,6 +56,7 @@ namespace {
 // -----------------------------------------------------------------------------
 // Constants & Control IDs
 // -----------------------------------------------------------------------------
+constexpr WORD    IDI_APP_ICON       = 101;
 constexpr wchar_t MAIN_WND_CLASS[]   = L"TwinDiskMainWindowClass";
 constexpr wchar_t PICKER_WND_CLASS[] = L"TwinDiskFolderPickerClass";
 constexpr wchar_t REG_SUBKEY[]       = L"Software\\TwinDisk";
@@ -68,6 +69,9 @@ constexpr size_t   COPY_WORKER_THREADS    = 4;
 constexpr UINT WM_APP_SCAN_DONE     = WM_APP + 1;
 constexpr UINT WM_APP_SYNC_PROGRESS = WM_APP + 2;
 constexpr UINT WM_APP_SYNC_DONE     = WM_APP + 3;
+constexpr UINT WM_APP_AC_RESULTS    = WM_APP + 4;
+
+constexpr UINT_PTR TIMER_AUTOCOMPLETE = 5001;
 
 enum ControlId : int {
     IDC_EDIT_LEFT = 1001,
@@ -92,12 +96,14 @@ enum ControlId : int {
     IDC_LISTVIEW,
     IDC_PROGRESS,
     IDC_STATUS_LABEL,
+    IDC_AC_POPUP = 1900,
     IDC_EXT_BASE = 2000,
 
     // Folder Picker Modal IDs
     IDC_PK_EDIT_PATH = 3001,
     IDC_PK_BTN_GO,
     IDC_PK_BTN_UP,
+    IDC_PK_TREE,
     IDC_PK_LIST,
     IDC_PK_LBL_SELECTED,
     IDC_PK_BTN_OK,
@@ -148,17 +154,17 @@ struct LangStrings {
     const wchar_t* statusScanning;
     const wchar_t* statusSyncingInit;
     const wchar_t* statusCancelling;
-    const wchar_t* statusSummaryFmt; // %zu files in %llu ms (Identical: %zu, Different: %zu, Left only: %zu, Right only: %zu) | Visible: %zu | %zu selected
-    const wchar_t* statusProgressFmt; // %d / %d
+    const wchar_t* statusSummaryFmt;
+    const wchar_t* statusProgressFmt;
     const wchar_t* msgEnterBothDirs;
     const wchar_t* msgSameDirs;
     const wchar_t* msgNothingToSync;
     const wchar_t* msgConfirmSyncTitle;
-    const wchar_t* msgConfirmSyncFmt; // total, l2r, r2l, del
+    const wchar_t* msgConfirmSyncFmt;
     const wchar_t* msgScanErrTitle;
     const wchar_t* msgUnknownScanErr;
     const wchar_t* msgSyncWarnTitle;
-    const wchar_t* msgSyncWarnFmt; // count
+    const wchar_t* msgSyncWarnFmt;
     const wchar_t* msgConfirmCancelSync;
     const wchar_t* errFolderNotFound;
     const wchar_t* errScanCodeFmt;
@@ -209,7 +215,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"No ext.",
         L"Name (L)", L"Size (L)", L"Date (L)", L"Action", L"Date (R)", L"Size (R)", L"Name (R)",
         L"Ignore",
-        L"Ready - Select or drop two folders and press Compare (F5)",
+        L"Ready - Type (Tab autocomplete), drop, or pick two folders and press Compare (F5)",
         L"Scanning folders in parallel...",
         L"Synchronizing (4 parallel threads)...",
         L"Cancelling synchronization...",
@@ -271,7 +277,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Sans ext.",
         L"Nom (G)", L"Taille (G)", L"Date (G)", L"Action", L"Date (D)", L"Taille (D)", L"Nom (D)",
         L"Ignorer",
-        L"Prêt - Sélectionnez ou déposez deux dossiers et appuyez sur Comparer (F5)",
+        L"Prêt - Saisissez (Tab), déposez ou choisissez deux dossiers puis Comparer (F5)",
         L"Analyse parallèle des dossiers en cours...",
         L"Synchronisation en cours (4 threads parallèles)...",
         L"Annulation de la synchronisation...",
@@ -333,7 +339,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Senza est.",
         L"Nome Sx", L"Dim. Sx", L"Data Sx", L"Azione", L"Data Dx", L"Dim. Dx", L"Nome Dx",
         L"Ignora",
-        L"Pronto - Seleziona o trascina due cartelle e premi Confronta (F5)",
+        L"Pronto - Scrivi (Tab autocompleta), trascina o seleziona due cartelle e premi Confronta (F5)",
         L"Scansione parallela delle cartelle in corso...",
         L"Sincronizzazione in corso (4 thread paralleli)...",
         L"Annullamento sincronizzazione in corso...",
@@ -395,7 +401,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Sin ext.",
         L"Nombre (Iz)", L"Tamaño (Iz)", L"Fecha (Iz)", L"Acción", L"Fecha (De)", L"Tamaño (De)", L"Nombre (De)",
         L"Ignorar",
-        L"Listo - Seleccione o arrastre dos carpetas y pulse Comparar (F5)",
+        L"Listo - Escriba (Tab autocompleta), arrastre o elija dos carpetas y pulse Comparar (F5)",
         L"Escaneando carpetas en paralelo...",
         L"Sincronizando (4 hilos en paralelo)...",
         L"Cancelando sincronización...",
@@ -457,7 +463,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Ohne Erw.",
         L"Name (L)", L"Größe (L)", L"Datum (L)", L"Aktion", L"Datum (R)", L"Größe (R)", L"Name (R)",
         L"Ignorieren",
-        L"Bereit - Zwei Ordner wählen oder hineinziehen und Vergleichen (F5) drücken",
+        L"Bereit - Pfad eingeben (Tab), hineinziehen oder Ordner wählen und Vergleichen (F5)",
         L"Ordner werden parallel gescannt...",
         L"Synchronisierung läuft (4 parallele Threads)...",
         L"Synchronisierung wird abgebrochen...",
@@ -519,7 +525,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Utan änd.",
         L"Namn (V)", L"Storlek (V)", L"Datum (V)", L"Åtgärd", L"Datum (H)", L"Storlek (H)", L"Namn (H)",
         L"Ignorera",
-        L"Redo - Välj eller släpp två mappar och tryck på Jämför (F5)",
+        L"Redo - Skriv (Tab kompletterar), släpp eller välj två mappar och tryck Jämför (F5)",
         L"Skannar mappar parallellt...",
         L"Synkroniserar (4 parallella trådar)...",
         L"Avbryter synkronisering...",
@@ -613,6 +619,13 @@ inline int CompareOrdinalCI(const std::wstring& a, const std::wstring& b) {
     if (res == CSTR_LESS_THAN) return -1;
     if (res == CSTR_GREATER_THAN) return 1;
     return 0;
+}
+
+inline bool StartsWithOrdinalCI(const std::wstring& text, const std::wstring& prefix) {
+    if (prefix.empty()) return true;
+    if (text.size() < prefix.size()) return false;
+    return CompareStringOrdinal(text.c_str(), static_cast<int>(prefix.size()),
+                                prefix.c_str(), static_cast<int>(prefix.size()), TRUE) == CSTR_EQUAL;
 }
 
 std::wstring TrimPath(std::wstring p) {
@@ -805,6 +818,12 @@ struct SyncSummary {
     std::vector<std::wstring> errors;
 };
 
+struct AutoCompleteResult {
+    HWND                      targetEdit = nullptr;
+    uint64_t                  generation = 0;
+    std::vector<std::wstring> suggestions;
+};
+
 // -----------------------------------------------------------------------------
 // Global Application State
 // -----------------------------------------------------------------------------
@@ -813,8 +832,11 @@ struct AppState {
     HWND      hMain = nullptr;
     HFONT     hFont = nullptr;
     HFONT     hFontBold = nullptr;
+    HICON     hIconBig = nullptr;
+    HICON     hIconSmall = nullptr;
     HBRUSH    hBrushDarkBg = nullptr;
     HBRUSH    hBrushDarkEdit = nullptr;
+    HBRUSH    hBrushDarkRowAlt = nullptr;
     int       dpi = 96;
     Lang      lang = Lang::EN;
     bool      darkMode = false;
@@ -850,6 +872,13 @@ struct AppState {
     HWND hProgress = nullptr;
     HWND hStatusLabel = nullptr;
 
+    // Pure-Win32 Path Autocomplete Popup
+    HWND                      hAcPopup = nullptr;
+    HWND                      hAcTargetEdit = nullptr;
+    std::vector<std::wstring> acItems;
+    std::atomic<uint64_t>     acGen{0};
+    bool                      acSuppressChange = false;
+
     // Data
     std::wstring             currentLeftDir;
     std::wstring             currentRightDir;
@@ -880,8 +909,16 @@ int ScaleDpi(int px) {
     return MulDiv(px, g_app.dpi, 96);
 }
 
+std::wstring GetWindowTextStr(HWND hwnd) {
+    const int len = GetWindowTextLengthW(hwnd);
+    if (len <= 0) return L"";
+    std::wstring s(static_cast<size_t>(len) + 1, L'\0');
+    GetWindowTextW(hwnd, s.data(), len + 1);
+    s.resize(static_cast<size_t>(len));
+    return s;
+}
+
 Lang DetectInitialLanguage() {
-    // Check persisted user preference first
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
         wchar_t buf[16]{};
@@ -900,7 +937,6 @@ Lang DetectInitialLanguage() {
         RegCloseKey(hKey);
     }
 
-    // Fallback to Windows UI language
     const LANGID uiLang = GetUserDefaultUILanguage();
     switch (PRIMARYLANGID(uiLang)) {
     case LANG_FRENCH:  return Lang::FR;
@@ -922,9 +958,17 @@ void SaveLanguagePreference(Lang lang) {
     }
 }
 
-constexpr COLORREF DARK_BG_COLOR   = RGB(32, 32, 32);
-constexpr COLORREF DARK_EDIT_COLOR = RGB(45, 45, 45);
-constexpr COLORREF DARK_TEXT_COLOR = RGB(240, 240, 240);
+// -----------------------------------------------------------------------------
+// Windows 10/11 Dark Mode Engine
+// -----------------------------------------------------------------------------
+constexpr COLORREF DARK_BG_COLOR       = RGB(28, 28, 28);
+constexpr COLORREF DARK_ROW_ALT_COLOR  = RGB(35, 35, 35);
+constexpr COLORREF DARK_EDIT_COLOR     = RGB(42, 42, 42);
+constexpr COLORREF DARK_HEADER_COLOR   = RGB(40, 40, 40);
+constexpr COLORREF DARK_BORDER_COLOR   = RGB(74, 74, 74);
+constexpr COLORREF DARK_FOCUS_BORDER   = RGB(96, 165, 250);
+constexpr COLORREF DARK_TEXT_COLOR     = RGB(240, 240, 240);
+constexpr COLORREF DARK_SEL_COLOR      = RGB(52, 84, 134);
 
 bool IsWindowsDarkModeEnabled() {
     HKEY hKey = nullptr;
@@ -945,6 +989,24 @@ bool IsWindowsDarkModeEnabled() {
     return false;
 }
 
+void InitUxThemeDarkSupport() {
+    HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
+    if (!hUx) return;
+    // Ordinal 135: SetPreferredAppMode(AllowDark = 1) on Win10 1903+/Win11 (or AllowDarkModeForApp(TRUE) on 1809)
+    using SetPrefModeFn = int(WINAPI*)(int);
+    auto setPrefMode = reinterpret_cast<SetPrefModeFn>(
+        reinterpret_cast<void*>(GetProcAddress(hUx, MAKEINTRESOURCEA(135))));
+    if (setPrefMode) {
+        setPrefMode(1);
+    }
+    using FlushMenusFn = void(WINAPI*)();
+    auto flushMenus = reinterpret_cast<FlushMenusFn>(
+        reinterpret_cast<void*>(GetProcAddress(hUx, MAKEINTRESOURCEA(136))));
+    if (flushMenus) {
+        flushMenus();
+    }
+}
+
 void ApplyDwmDarkTitleBar(HWND hwnd, bool dark) {
     using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
     static DwmSetAttrFn pDwmSetAttr = []() -> DwmSetAttrFn {
@@ -954,7 +1016,6 @@ void ApplyDwmDarkTitleBar(HWND hwnd, bool dark) {
     }();
     if (!pDwmSetAttr || !hwnd) return;
     const BOOL val = dark ? TRUE : FALSE;
-    // Attribute 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+ & Win11), 19 = older Win10
     if (FAILED(pDwmSetAttr(hwnd, 20, &val, sizeof(val)))) {
         pDwmSetAttr(hwnd, 19, &val, sizeof(val));
     }
@@ -972,8 +1033,42 @@ void ApplyUxTheme(HWND hwnd, const wchar_t* subApp, const wchar_t* subId) {
     }
 }
 
+void SetControlFlatBorder(HWND hwnd, bool flatDark) {
+    if (!hwnd) return;
+    LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (flatDark) {
+        exStyle &= ~WS_EX_CLIENTEDGE;
+        style |= WS_BORDER;
+    } else {
+        exStyle |= WS_EX_CLIENTEDGE;
+        style &= ~WS_BORDER;
+    }
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void PaintDarkControlBorder(HWND hwnd) {
+    if (!g_app.darkMode) return;
+    HDC hdc = GetWindowDC(hwnd);
+    if (!hdc) return;
+    RECT rc{};
+    GetWindowRect(hwnd, &rc);
+    OffsetRect(&rc, -rc.left, -rc.top);
+    const COLORREF borderCol = (GetFocus() == hwnd) ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR;
+    HBRUSH br = CreateSolidBrush(borderCol);
+    FrameRect(hdc, &rc, br);
+    DeleteObject(br);
+    ReleaseDC(hwnd, hdc);
+}
+
 void ApplyListViewTheme(HWND hLv, bool dark) {
     if (!hLv) return;
+    SetControlFlatBorder(hLv, dark);
+    ListView_SetExtendedListViewStyleEx(hLv, LVS_EX_GRIDLINES, dark ? 0 : LVS_EX_GRIDLINES);
+
     if (dark) {
         ApplyUxTheme(hLv, L"DarkMode_Explorer", nullptr);
         ApplyUxTheme(ListView_GetHeader(hLv), L"DarkMode_ItemsView", nullptr);
@@ -988,6 +1083,211 @@ void ApplyListViewTheme(HWND hLv, bool dark) {
         ListView_SetTextColor(hLv, GetSysColor(COLOR_WINDOWTEXT));
     }
     InvalidateRect(hLv, nullptr, TRUE);
+}
+
+LRESULT HandleDarkHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd) {
+    if (!g_app.darkMode) return CDRF_DODEFAULT;
+    switch (cd->nmcd.dwDrawStage) {
+    case CDDS_PREPAINT:
+        return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT: {
+        RECT rc = cd->nmcd.rc;
+        HBRUSH bg = CreateSolidBrush(DARK_HEADER_COLOR);
+        FillRect(cd->nmcd.hdc, &rc, bg);
+        DeleteObject(bg);
+
+        HPEN sepPen = CreatePen(PS_SOLID, 1, DARK_BORDER_COLOR);
+        HGDIOBJ oldPen = SelectObject(cd->nmcd.hdc, sepPen);
+        MoveToEx(cd->nmcd.hdc, rc.right - 1, rc.top + 2, nullptr);
+        LineTo(cd->nmcd.hdc, rc.right - 1, rc.bottom - 2);
+        MoveToEx(cd->nmcd.hdc, rc.left, rc.bottom - 1, nullptr);
+        LineTo(cd->nmcd.hdc, rc.right, rc.bottom - 1);
+        SelectObject(cd->nmcd.hdc, oldPen);
+        DeleteObject(sepPen);
+
+        wchar_t textBuf[128]{};
+        HDITEMW hdi{};
+        hdi.mask = HDI_TEXT | HDI_FORMAT;
+        hdi.pszText = textBuf;
+        hdi.cchTextMax = static_cast<int>(_countof(textBuf));
+        SendMessageW(hHeader, HDM_GETITEMW, static_cast<WPARAM>(cd->nmcd.dwItemSpec), reinterpret_cast<LPARAM>(&hdi));
+
+        SetBkMode(cd->nmcd.hdc, TRANSPARENT);
+        SetTextColor(cd->nmcd.hdc, DARK_TEXT_COLOR);
+        HGDIOBJ oldFont = SelectObject(cd->nmcd.hdc, g_app.hFont);
+
+        UINT dtFmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+        if ((hdi.fmt & HDF_RIGHT) != 0) dtFmt |= DT_RIGHT;
+        else if ((hdi.fmt & HDF_CENTER) != 0) dtFmt |= DT_CENTER;
+        else dtFmt |= DT_LEFT;
+
+        InflateRect(&rc, -ScaleDpi(6), 0);
+        DrawTextW(cd->nmcd.hdc, textBuf, -1, &rc, dtFmt);
+        SelectObject(cd->nmcd.hdc, oldFont);
+        return CDRF_SKIPDEFAULT;
+    }
+    }
+    return CDRF_DODEFAULT;
+}
+
+// -----------------------------------------------------------------------------
+// Pure-Win32 Filesystem Path Autocomplete (No Explorer / COM Dependencies)
+// -----------------------------------------------------------------------------
+std::vector<std::wstring> QueryDirectorySuggestions(const std::wstring& rawInput) {
+    std::vector<std::wstring> out;
+    std::wstring input = rawInput;
+    while (!input.empty() && (input.front() == L' ' || input.front() == L'"')) input.erase(input.begin());
+    for (wchar_t& ch : input) {
+        if (ch == L'/') ch = L'\\';
+    }
+
+    // Drive suggestions if input is empty or just "C" / "Z:"
+    if (input.size() <= 2 && input.find(L'\\') == std::wstring::npos) {
+        const DWORD needed = GetLogicalDriveStringsW(0, nullptr);
+        if (needed > 0) {
+            std::vector<wchar_t> buf(static_cast<size_t>(needed) + 2, L'\0');
+            if (GetLogicalDriveStringsW(needed, buf.data()) > 0) {
+                const wchar_t* p = buf.data();
+                while (*p != L'\0') {
+                    std::wstring drv(p);
+                    if (StartsWithOrdinalCI(drv, input)) {
+                        out.push_back(drv);
+                    }
+                    p += wcslen(p) + 1;
+                }
+            }
+        }
+        return out;
+    }
+
+    const size_t lastSlash = input.rfind(L'\\');
+    if (lastSlash == std::wstring::npos) return out;
+
+    std::wstring parentDir = input.substr(0, lastSlash + 1);
+    const std::wstring prefix = input.substr(lastSlash + 1);
+
+    // Avoid scanning incomplete UNC server root like "\\" or "\\server\"
+    if (parentDir.size() >= 2 && parentDir[0] == L'\\' && parentDir[1] == L'\\') {
+        const size_t slashAfterServer = parentDir.find(L'\\', 2);
+        if (slashAfterServer == std::wstring::npos || slashAfterServer == parentDir.size() - 1) {
+            return out;
+        }
+    }
+
+    if (!DirectoryExistsWin32(parentDir)) return out;
+
+    const std::wstring mask = parentDir + prefix + L"*";
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileExW(
+        mask.c_str(),
+        FindExInfoBasic,
+        &fd,
+        FindExSearchLimitToDirectories,
+        nullptr,
+        FIND_FIRST_EX_LARGE_FETCH);
+
+    if (hFind == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
+            hFind = FindFirstFileExW(mask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+        }
+    }
+    if (hFind == INVALID_HANDLE_VALUE) return out;
+
+    ScopedFindHandle guard(hFind);
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        if (!StartsWithOrdinalCI(fd.cFileName, prefix)) continue;
+
+        out.push_back(parentDir + fd.cFileName + L"\\");
+        if (out.size() >= 80) break;
+    } while (FindNextFileW(hFind, &fd));
+
+    std::sort(out.begin(), out.end(), [](const std::wstring& a, const std::wstring& b) {
+        return CompareOrdinalCI(a, b) < 0;
+    });
+    return out;
+}
+
+void HideAutoCompletePopup() {
+    if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+        ShowWindow(g_app.hAcPopup, SW_HIDE);
+    }
+    g_app.hAcTargetEdit = nullptr;
+    g_app.acItems.clear();
+}
+
+void AcceptAutoCompleteItem(int idx) {
+    if (!g_app.hAcTargetEdit || idx < 0 || static_cast<size_t>(idx) >= g_app.acItems.size()) return;
+    HWND target = g_app.hAcTargetEdit;
+    const std::wstring chosen = g_app.acItems[static_cast<size_t>(idx)];
+    g_app.acSuppressChange = true;
+    SetWindowTextW(target, chosen.c_str());
+    const int endPos = static_cast<int>(chosen.size());
+    SendMessageW(target, EM_SETSEL, static_cast<WPARAM>(endPos), static_cast<LPARAM>(endPos));
+    g_app.acSuppressChange = false;
+    HideAutoCompletePopup();
+    SetFocus(target);
+}
+
+void ShowAutoCompleteResults(HWND targetEdit, std::vector<std::wstring> items) {
+    if (!g_app.hAcPopup || !IsWindow(targetEdit) || GetFocus() != targetEdit) {
+        HideAutoCompletePopup();
+        return;
+    }
+    if (items.empty()) {
+        HideAutoCompletePopup();
+        return;
+    }
+
+    g_app.hAcTargetEdit = targetEdit;
+    g_app.acItems = std::move(items);
+
+    SendMessageW(g_app.hAcPopup, LB_RESETCONTENT, 0, 0);
+    for (const auto& s : g_app.acItems) {
+        SendMessageW(g_app.hAcPopup, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.c_str()));
+    }
+
+    RECT rcEdit{};
+    GetWindowRect(targetEdit, &rcEdit);
+    const int itemH = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETITEMHEIGHT, 0, 0));
+    const int visibleRows = std::min<int>(static_cast<int>(g_app.acItems.size()), 8);
+    const int popupW = std::max(ScaleDpi(260), static_cast<int>(rcEdit.right - rcEdit.left));
+    const int popupH = visibleRows * std::max(itemH, ScaleDpi(18)) + ScaleDpi(4);
+
+    SetWindowPos(g_app.hAcPopup, HWND_TOPMOST,
+                 rcEdit.left, rcEdit.bottom + 1, popupW, popupH,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_app.hAcPopup, nullptr, TRUE);
+}
+
+void TriggerAsyncAutoComplete(HWND editHwnd) {
+    const std::wstring text = GetWindowTextStr(editHwnd);
+    const uint64_t gen = g_app.acGen.fetch_add(1, std::memory_order_relaxed) + 1;
+    HWND notifyWnd = g_app.hMain;
+    std::thread([notifyWnd, editHwnd, text, gen]() {
+        auto res = std::make_unique<AutoCompleteResult>();
+        res->targetEdit = editHwnd;
+        res->generation = gen;
+        res->suggestions = QueryDirectorySuggestions(text);
+        if (IsWindow(notifyWnd)) {
+            PostMessageW(notifyWnd, WM_APP_AC_RESULTS, 0, reinterpret_cast<LPARAM>(res.release()));
+        }
+    }).detach();
+}
+
+LRESULT CALLBACK AutoCompleteListSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    (void)uIdSubclass;
+    if (uMsg == WM_LBUTTONUP) {
+        const LRESULT res = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        const int sel = static_cast<int>(SendMessageW(hwnd, LB_GETCURSEL, 0, 0));
+        if (sel != LB_ERR) {
+            AcceptAutoCompleteItem(sel);
+        }
+        return res;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
 // -----------------------------------------------------------------------------
@@ -1227,7 +1527,7 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
 }
 
 // -----------------------------------------------------------------------------
-// Custom Pure-Win32 Folder Picker Modal (Zero Explorer / Shell COM Dependencies)
+// Custom Pure-Win32 Folder Picker Modal (TreeView + ListView + Autocomplete)
 // -----------------------------------------------------------------------------
 struct PickerItem {
     std::wstring name;
@@ -1236,12 +1536,18 @@ struct PickerItem {
     bool         isParent = false;
 };
 
+struct TreeNodeData {
+    std::wstring fullPath;
+    bool         populated = false;
+};
+
 struct FolderPickerState {
     HWND                    hDlg = nullptr;
     HWND                    hOwner = nullptr;
     HWND                    hEditPath = nullptr;
     HWND                    hBtnGo = nullptr;
     HWND                    hBtnUp = nullptr;
+    HWND                    hTree = nullptr;
     HWND                    hList = nullptr;
     HWND                    hLblSelected = nullptr;
     HWND                    hBtnOk = nullptr;
@@ -1249,8 +1555,10 @@ struct FolderPickerState {
     std::wstring            currentDir;
     std::wstring            selectedResult;
     std::vector<PickerItem> entries;
+    std::vector<std::unique_ptr<TreeNodeData>> treeNodes;
     bool                    running = true;
     bool                    accepted = false;
+    bool                    syncingTree = false;
 };
 
 std::wstring GetDriveTypeLabel(const std::wstring& root) {
@@ -1263,6 +1571,96 @@ std::wstring GetDriveTypeLabel(const std::wstring& root) {
     case DRIVE_RAMDISK:   return tr.pkDriveRam;
     default:              return tr.pkDriveGeneric;
     }
+}
+
+std::vector<std::wstring> EnumerateSubdirectoriesSorted(const std::wstring& dir) {
+    std::vector<std::wstring> dirs;
+    const std::wstring mask = MakeSearchMask(dir);
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileExW(
+        mask.c_str(),
+        FindExInfoBasic,
+        &fd,
+        FindExSearchLimitToDirectories,
+        nullptr,
+        FIND_FIRST_EX_LARGE_FETCH);
+
+    if (hFind == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
+            hFind = FindFirstFileExW(mask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+        }
+    }
+    if (hFind == INVALID_HANDLE_VALUE) return dirs;
+
+    ScopedFindHandle guard(hFind);
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        dirs.emplace_back(fd.cFileName);
+    } while (FindNextFileW(hFind, &fd));
+
+    std::sort(dirs.begin(), dirs.end(), [](const std::wstring& a, const std::wstring& b) {
+        return CompareOrdinalCI(a, b) < 0;
+    });
+    return dirs;
+}
+
+HTREEITEM AddTreeFolderItem(FolderPickerState& st, HTREEITEM hParent, const std::wstring& label, const std::wstring& fullPath, bool hasChildrenHint) {
+    auto node = std::make_unique<TreeNodeData>();
+    node->fullPath = fullPath;
+    node->populated = false;
+    TreeNodeData* rawPtr = node.get();
+    st.treeNodes.push_back(std::move(node));
+
+    TVINSERTSTRUCTW tvis{};
+    tvis.hParent = hParent;
+    tvis.hInsertAfter = TVI_LAST;
+    tvis.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+    tvis.item.pszText = const_cast<LPWSTR>(label.c_str());
+    tvis.item.lParam = reinterpret_cast<LPARAM>(rawPtr);
+    tvis.item.cChildren = hasChildrenHint ? 1 : 0;
+    return TreeView_InsertItem(st.hTree, &tvis);
+}
+
+void PopulateTreeDrives(FolderPickerState& st) {
+    TreeView_DeleteAllItems(st.hTree);
+    st.treeNodes.clear();
+
+    const DWORD needed = GetLogicalDriveStringsW(0, nullptr);
+    if (needed > 0) {
+        std::vector<wchar_t> buf(static_cast<size_t>(needed) + 2, L'\0');
+        if (GetLogicalDriveStringsW(needed, buf.data()) > 0) {
+            const wchar_t* p = buf.data();
+            while (*p != L'\0') {
+                const std::wstring drv(p);
+                const std::wstring label = drv + L" (" + GetDriveTypeLabel(drv) + L")";
+                AddTreeFolderItem(st, TVI_ROOT, label, drv, true);
+                p += wcslen(p) + 1;
+            }
+        }
+    }
+}
+
+void ExpandTreeNodeChildren(FolderPickerState& st, HTREEITEM hItem) {
+    TVITEMW tvi{};
+    tvi.mask = TVIF_PARAM;
+    tvi.hItem = hItem;
+    if (!TreeView_GetItem(st.hTree, &tvi)) return;
+    auto* data = reinterpret_cast<TreeNodeData*>(tvi.lParam);
+    if (!data || data->populated) return;
+    data->populated = true;
+
+    const auto subdirs = EnumerateSubdirectoriesSorted(data->fullPath);
+    for (const auto& name : subdirs) {
+        AddTreeFolderItem(st, hItem, name, JoinPath(data->fullPath, name), true);
+    }
+
+    TVITEMW upd{};
+    upd.mask = TVIF_CHILDREN;
+    upd.hItem = hItem;
+    upd.cChildren = subdirs.empty() ? 0 : 1;
+    TreeView_SetItem(st.hTree, &upd);
 }
 
 void PickerUpdateSelectionLabel(FolderPickerState& st) {
@@ -1287,7 +1685,9 @@ void PickerPopulate(FolderPickerState& st, const std::wstring& path) {
     const std::wstring cleanPath = TrimPath(path);
     if (cleanPath.empty() || !DirectoryExistsWin32(cleanPath)) {
         st.currentDir.clear();
+        g_app.acSuppressChange = true;
         SetWindowTextW(st.hEditPath, L"");
+        g_app.acSuppressChange = false;
         EnableWindow(st.hBtnUp, FALSE);
 
         const DWORD needed = GetLogicalDriveStringsW(0, nullptr);
@@ -1307,7 +1707,9 @@ void PickerPopulate(FolderPickerState& st, const std::wstring& path) {
         }
     } else {
         st.currentDir = cleanPath;
+        g_app.acSuppressChange = true;
         SetWindowTextW(st.hEditPath, st.currentDir.c_str());
+        g_app.acSuppressChange = false;
         EnableWindow(st.hBtnUp, TRUE);
 
         PickerItem up;
@@ -1316,42 +1718,12 @@ void PickerPopulate(FolderPickerState& st, const std::wstring& path) {
         up.isParent = true;
         st.entries.push_back(std::move(up));
 
-        const std::wstring mask = MakeSearchMask(st.currentDir);
-        WIN32_FIND_DATAW fd{};
-        HANDLE hFind = FindFirstFileExW(
-            mask.c_str(),
-            FindExInfoBasic,
-            &fd,
-            FindExSearchLimitToDirectories,
-            nullptr,
-            FIND_FIRST_EX_LARGE_FETCH);
-
-        if (hFind == INVALID_HANDLE_VALUE) {
-            const DWORD err = GetLastError();
-            if (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
-                hFind = FindFirstFileExW(mask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
-            }
-        }
-
-        std::vector<PickerItem> dirs;
-        if (hFind != INVALID_HANDLE_VALUE) {
-            ScopedFindHandle guard(hFind);
-            do {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
-                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-
-                PickerItem d;
-                d.name = fd.cFileName;
-                d.fullPath = JoinPath(st.currentDir, d.name);
-                d.typeLabel = tr.pkFolderType;
-                dirs.push_back(std::move(d));
-            } while (FindNextFileW(hFind, &fd));
-        }
-
-        std::sort(dirs.begin(), dirs.end(), [](const PickerItem& a, const PickerItem& b) {
-            return CompareOrdinalCI(a.name, b.name) < 0;
-        });
-        for (auto& d : dirs) {
+        const auto dirs = EnumerateSubdirectoriesSorted(st.currentDir);
+        for (const auto& name : dirs) {
+            PickerItem d;
+            d.name = name;
+            d.fullPath = JoinPath(st.currentDir, name);
+            d.typeLabel = tr.pkFolderType;
             st.entries.push_back(std::move(d));
         }
     }
@@ -1430,6 +1802,7 @@ void PickerAcceptCurrent(FolderPickerState& st) {
 
 void PickerLayout(FolderPickerState& st, int w, int h) {
     const int pad = ScaleDpi(10);
+    const int gap = ScaleDpi(8);
     const int rowH = ScaleDpi(26);
     const int btnGoW = ScaleDpi(64);
     const int btnUpW = ScaleDpi(82);
@@ -1440,45 +1813,161 @@ void PickerLayout(FolderPickerState& st, int w, int h) {
     MoveWindow(st.hBtnGo, pad * 2 + editW, pad, btnGoW, rowH, TRUE);
     MoveWindow(st.hBtnUp, pad * 3 + editW + btnGoW, pad, btnUpW, rowH, TRUE);
 
-    const int listTop = pad * 2 + rowH;
+    const int bodyTop = pad * 2 + rowH;
     const int bottomAreaH = rowH + pad * 2;
-    const int listH = std::max(ScaleDpi(120), h - listTop - bottomAreaH - ScaleDpi(22) - pad);
-    const int listW = std::max(ScaleDpi(200), w - pad * 2);
-    MoveWindow(st.hList, pad, listTop, listW, listH, TRUE);
+    const int bodyH = std::max(ScaleDpi(140), h - bodyTop - bottomAreaH - ScaleDpi(22) - pad);
+    const int bodyW = std::max(ScaleDpi(240), w - pad * 2);
 
-    const int col1W = ScaleDpi(165);
-    const int col0W = std::max(ScaleDpi(160), listW - col1W - ScaleDpi(24));
+    const int treeW = std::max(ScaleDpi(180), (bodyW * 38) / 100);
+    const int listX = pad + treeW + gap;
+    const int listW = std::max(ScaleDpi(180), bodyW - treeW - gap);
+
+    MoveWindow(st.hTree, pad, bodyTop, treeW, bodyH, TRUE);
+    MoveWindow(st.hList, listX, bodyTop, listW, bodyH, TRUE);
+
+    const int col1W = ScaleDpi(145);
+    const int col0W = std::max(ScaleDpi(120), listW - col1W - ScaleDpi(22));
     ListView_SetColumnWidth(st.hList, 0, col0W);
     ListView_SetColumnWidth(st.hList, 1, col1W);
 
-    const int selLblTop = listTop + listH + ScaleDpi(6);
-    MoveWindow(st.hLblSelected, pad, selLblTop, listW, ScaleDpi(20), TRUE);
+    const int selLblTop = bodyTop + bodyH + ScaleDpi(6);
+    MoveWindow(st.hLblSelected, pad, selLblTop, bodyW, ScaleDpi(20), TRUE);
 
     const int btnTop = h - pad - rowH;
     MoveWindow(st.hBtnCancel, w - pad - ScaleDpi(96), btnTop, ScaleDpi(96), rowH, TRUE);
     MoveWindow(st.hBtnOk, w - pad * 2 - ScaleDpi(96) - btnActionW, btnTop, btnActionW, rowH, TRUE);
 }
 
-LRESULT CALLBACK PickerEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+bool HandleEditAutoCompleteKeys(HWND hwnd, UINT uMsg, WPARAM wParam) {
+    if (uMsg == WM_KEYDOWN) {
+        if (wParam == VK_TAB) {
+            if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup) && !g_app.acItems.empty()) {
+                int sel = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETCURSEL, 0, 0));
+                if (sel == LB_ERR) sel = 0;
+                AcceptAutoCompleteItem(sel);
+            } else {
+                auto items = QueryDirectorySuggestions(GetWindowTextStr(hwnd));
+                if (items.size() == 1) {
+                    g_app.hAcTargetEdit = hwnd;
+                    g_app.acItems = std::move(items);
+                    AcceptAutoCompleteItem(0);
+                } else if (!items.empty()) {
+                    ShowAutoCompleteResults(hwnd, std::move(items));
+                    SendMessageW(g_app.hAcPopup, LB_SETCURSEL, 0, 0);
+                }
+            }
+            return true;
+        }
+        if (wParam == VK_DOWN) {
+            if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup) && !g_app.acItems.empty()) {
+                int sel = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETCURSEL, 0, 0));
+                sel = (sel == LB_ERR) ? 0 : std::min<int>(sel + 1, static_cast<int>(g_app.acItems.size()) - 1);
+                SendMessageW(g_app.hAcPopup, LB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+                return true;
+            }
+            auto items = QueryDirectorySuggestions(GetWindowTextStr(hwnd));
+            if (!items.empty()) {
+                ShowAutoCompleteResults(hwnd, std::move(items));
+                SendMessageW(g_app.hAcPopup, LB_SETCURSEL, 0, 0);
+                return true;
+            }
+        }
+        if (wParam == VK_UP) {
+            if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup) && !g_app.acItems.empty()) {
+                int sel = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETCURSEL, 0, 0));
+                if (sel > 0) {
+                    SendMessageW(g_app.hAcPopup, LB_SETCURSEL, static_cast<WPARAM>(sel - 1), 0);
+                }
+                return true;
+            }
+        }
+        if (wParam == VK_ESCAPE) {
+            if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+                HideAutoCompletePopup();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+LRESULT CALLBACK PickerEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
-    if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
+    if (uMsg == WM_GETDLGCODE) {
+        LRESULT code = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        if (lParam != 0) {
+            const auto* msg = reinterpret_cast<const MSG*>(lParam);
+            if (msg->message == WM_KEYDOWN) {
+                if (msg->wParam == VK_RETURN) {
+                    return code | DLGC_WANTMESSAGE;
+                }
+                if (msg->wParam == VK_ESCAPE && g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+                    return code | DLGC_WANTMESSAGE;
+                }
+                if (msg->wParam == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) == 0 &&
+                    (GetWindowTextLengthW(hwnd) > 0 || (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup))))
+                {
+                    return code | DLGC_WANTTAB;
+                }
+            }
+        }
+        return code;
+    }
+    if (uMsg == WM_NCPAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        PaintDarkControlBorder(hwnd);
+        return r;
+    }
+    if (uMsg == WM_SETFOCUS || uMsg == WM_KILLFOCUS) {
+        if (uMsg == WM_KILLFOCUS) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            if (!g_app.hAcPopup || WindowFromPoint(pt) != g_app.hAcPopup) {
+                HideAutoCompletePopup();
+            }
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+    }
+    if (HandleEditAutoCompleteKeys(hwnd, uMsg, wParam)) {
+        return 0;
+    }
+    if (uMsg == WM_CHAR && wParam == VK_TAB) {
+        return 0; // Suppress system bell on Tab completion
+    }
+    if (uMsg == WM_TIMER && wParam == TIMER_AUTOCOMPLETE) {
+        KillTimer(hwnd, TIMER_AUTOCOMPLETE);
+        TriggerAsyncAutoComplete(hwnd);
+        return 0;
+    }
+    if (uMsg == WM_KEYDOWN && wParam == VK_RETURN) {
+        if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+            const int sel = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETCURSEL, 0, 0));
+            if (sel != LB_ERR) {
+                AcceptAutoCompleteItem(sel);
+                return 0;
+            }
+            HideAutoCompletePopup();
+        }
         auto* st = reinterpret_cast<FolderPickerState*>(dwRefData);
         if (st) {
-            const int len = GetWindowTextLengthW(hwnd);
-            std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
-            GetWindowTextW(hwnd, buf.data(), len + 1);
-            buf.resize(static_cast<size_t>(len));
-            PickerPopulate(*st, buf);
+            PickerPopulate(*st, GetWindowTextStr(hwnd));
         }
         return 0;
     }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
+    const LRESULT res = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+    if ((uMsg == WM_CHAR || uMsg == WM_PASTE || uMsg == WM_CUT || uMsg == WM_CLEAR) && !g_app.acSuppressChange) {
+        if (wParam != VK_RETURN && wParam != VK_ESCAPE && wParam != VK_TAB) {
+            SetTimer(hwnd, TIMER_AUTOCOMPLETE, 150, nullptr);
+        }
+    }
+    return res;
 }
 
-LRESULT CALLBACK PickerListSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+LRESULT CALLBACK PickerListSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
     auto* st = reinterpret_cast<FolderPickerState*>(dwRefData);
-    if (msg == WM_KEYDOWN && st) {
+    if (uMsg == WM_KEYDOWN && st) {
         if (wParam == VK_BACK) {
             PickerNavigateUp(*st);
             return 0;
@@ -1491,13 +1980,13 @@ LRESULT CALLBACK PickerListSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             }
         }
     }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
-LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     auto* st = reinterpret_cast<FolderPickerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
-    switch (msg) {
+    switch (uMsg) {
     case WM_NCCREATE: {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
@@ -1534,14 +2023,9 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_COMMAND:
         if (!st) break;
         switch (LOWORD(wParam)) {
-        case IDC_PK_BTN_GO: {
-            const int len = GetWindowTextLengthW(st->hEditPath);
-            std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
-            GetWindowTextW(st->hEditPath, buf.data(), len + 1);
-            buf.resize(static_cast<size_t>(len));
-            PickerPopulate(*st, buf);
+        case IDC_PK_BTN_GO:
+            PickerPopulate(*st, GetWindowTextStr(st->hEditPath));
             return 0;
-        }
         case IDC_PK_BTN_UP:
             PickerNavigateUp(*st);
             return 0;
@@ -1559,7 +2043,23 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_NOTIFY:
         if (st) {
             const auto* nm = reinterpret_cast<NMHDR*>(lParam);
-            if (nm->idFrom == IDC_PK_LIST) {
+            if (nm->idFrom == IDC_PK_TREE) {
+                if (nm->code == TVN_ITEMEXPANDING) {
+                    const auto* nmtv = reinterpret_cast<NMTREEVIEWW*>(lParam);
+                    if (nmtv->action == TVE_EXPAND) {
+                        ExpandTreeNodeChildren(*st, nmtv->itemNew.hItem);
+                    }
+                    return 0;
+                }
+                if (nm->code == TVN_SELCHANGED && !st->syncingTree) {
+                    const auto* nmtv = reinterpret_cast<NMTREEVIEWW*>(lParam);
+                    auto* data = reinterpret_cast<TreeNodeData*>(nmtv->itemNew.lParam);
+                    if (data) {
+                        PickerPopulate(*st, data->fullPath);
+                    }
+                    return 0;
+                }
+            } else if (nm->idFrom == IDC_PK_LIST) {
                 if (nm->code == NM_DBLCLK) {
                     const auto* ia = reinterpret_cast<NMITEMACTIVATE*>(lParam);
                     if (ia->iItem >= 0) {
@@ -1571,6 +2071,21 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     PickerUpdateSelectionLabel(*st);
                     return 0;
                 }
+                if (nm->code == NM_CUSTOMDRAW && g_app.darkMode) {
+                    auto* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(lParam);
+                    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                        return CDRF_NOTIFYITEMDRAW;
+                    }
+                    if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                        const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+                        const size_t row = static_cast<size_t>(cd->nmcd.dwItemSpec);
+                        cd->clrTextBk = sel ? DARK_SEL_COLOR : (((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR);
+                        cd->clrText = DARK_TEXT_COLOR;
+                        return CDRF_NEWFONT;
+                    }
+                }
+            } else if (nm->hwndFrom == ListView_GetHeader(st->hList) && nm->code == NM_CUSTOMDRAW) {
+                return HandleDarkHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
             }
         }
         break;
@@ -1581,16 +2096,17 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         return 0;
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
 bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::wstring& outDir) {
+    HideAutoCompletePopup();
     const LangStrings& tr = Tr();
     FolderPickerState st;
     st.hOwner = hOwner;
 
-    const int dlgW = ScaleDpi(640);
-    const int dlgH = ScaleDpi(470);
+    const int dlgW = ScaleDpi(760);
+    const int dlgH = ScaleDpi(510);
     RECT ownerRc{};
     GetWindowRect(hOwner, &ownerRc);
     const int x = ownerRc.left + (ownerRc.right - ownerRc.left - dlgW) / 2;
@@ -1616,18 +2132,22 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 70, 24, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_UP)), g_app.hInst, nullptr);
 
+    st.hTree = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+        0, 0, 220, 260, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_TREE)), g_app.hInst, nullptr);
+
     st.hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-        0, 0, 200, 200, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_LIST)), g_app.hInst, nullptr);
+        0, 0, 320, 260, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_LIST)), g_app.hInst, nullptr);
     ListView_SetExtendedListViewStyle(st.hList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
     LVCOLUMNW col{};
     col.mask = LVCF_TEXT | LVCF_WIDTH;
     col.pszText = const_cast<LPWSTR>(tr.pkColName);
-    col.cx = ScaleDpi(410);
+    col.cx = ScaleDpi(260);
     ListView_InsertColumn(st.hList, 0, &col);
     col.pszText = const_cast<LPWSTR>(tr.pkColType);
-    col.cx = ScaleDpi(165);
+    col.cx = ScaleDpi(145);
     ListView_InsertColumn(st.hList, 1, &col);
 
     st.hLblSelected = CreateWindowExW(0, L"STATIC", tr.pkSelectedPrefix,
@@ -1641,18 +2161,23 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 96, 26, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_CANCEL)), g_app.hInst, nullptr);
 
-    for (HWND hCtrl : { st.hEditPath, st.hBtnGo, st.hBtnUp, st.hList, st.hLblSelected, st.hBtnOk, st.hBtnCancel }) {
+    for (HWND hCtrl : { st.hEditPath, st.hBtnGo, st.hBtnUp, st.hTree, st.hList, st.hLblSelected, st.hBtnOk, st.hBtnCancel }) {
         SendMessageW(hCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
     }
 
     if (g_app.darkMode) {
         SetClassLongPtrW(st.hDlg, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg));
         ApplyDwmDarkTitleBar(st.hDlg, true);
-        ApplyUxTheme(st.hEditPath, L"DarkMode_CFD", nullptr);
+        SetControlFlatBorder(st.hEditPath, true);
+        SetControlFlatBorder(st.hTree, true);
         ApplyUxTheme(st.hBtnGo, L"DarkMode_Explorer", nullptr);
         ApplyUxTheme(st.hBtnUp, L"DarkMode_Explorer", nullptr);
         ApplyUxTheme(st.hBtnOk, L"DarkMode_Explorer", nullptr);
         ApplyUxTheme(st.hBtnCancel, L"DarkMode_Explorer", nullptr);
+        ApplyUxTheme(st.hTree, L"DarkMode_Explorer", nullptr);
+        TreeView_SetBkColor(st.hTree, DARK_BG_COLOR);
+        TreeView_SetTextColor(st.hTree, DARK_TEXT_COLOR);
+        TreeView_SetLineColor(st.hTree, DARK_BORDER_COLOR);
         ApplyListViewTheme(st.hList, true);
     }
 
@@ -1663,11 +2188,15 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
     GetClientRect(st.hDlg, &rc);
     PickerLayout(st, rc.right - rc.left, rc.bottom - rc.top);
 
+    PopulateTreeDrives(st);
     const std::wstring startDir = TrimPath(initialDir);
     PickerPopulate(st, DirectoryExistsWin32(startDir) ? startDir : L"");
 
+    if (g_app.hAcPopup) {
+        SetWindowLongPtrW(g_app.hAcPopup, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(st.hDlg));
+    }
     EnableWindow(hOwner, FALSE);
-    SetFocus(st.hList);
+    SetFocus(st.hTree);
 
     MSG msg{};
     while (st.running && GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -1680,6 +2209,10 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
         PostQuitMessage(static_cast<int>(msg.wParam));
     }
 
+    HideAutoCompletePopup();
+    if (g_app.hAcPopup) {
+        SetWindowLongPtrW(g_app.hAcPopup, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hOwner));
+    }
     RemoveWindowSubclass(st.hEditPath, PickerEditSubclassProc, 1);
     RemoveWindowSubclass(st.hList, PickerListSubclassProc, 1);
 
@@ -1697,15 +2230,6 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
 // -----------------------------------------------------------------------------
 // Main Window Logic: Filtering, Sorting, Extension Bar, Custom Draw, i18n
 // -----------------------------------------------------------------------------
-std::wstring GetWindowTextStr(HWND hwnd) {
-    const int len = GetWindowTextLengthW(hwnd);
-    if (len <= 0) return L"";
-    std::wstring s(static_cast<size_t>(len) + 1, L'\0');
-    GetWindowTextW(hwnd, s.data(), len + 1);
-    s.resize(static_cast<size_t>(len));
-    return s;
-}
-
 bool IsChecked(HWND hBtn) {
     return SendMessageW(hBtn, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
@@ -1751,10 +2275,10 @@ void UpdateStatusLabel() {
 
     wchar_t buf[512]{};
     if (g_app.allItems.empty() && g_app.lastScanMs == 0) {
-        swprintf_s(buf, L"%s", tr.statusReadyIdle);
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%s", tr.statusReadyIdle);
     } else {
-        swprintf_s(
-            buf,
+        _snwprintf_s(
+            buf, _countof(buf), _TRUNCATE,
             tr.statusSummaryFmt,
             g_app.allItems.size(),
             static_cast<unsigned long long>(g_app.lastScanMs),
@@ -1912,7 +2436,6 @@ void LayoutControls() {
     const int pad = ScaleDpi(10);
     const int gap = ScaleDpi(6);
 
-    // Row 1: Left Edit + [...] + Swap + Right Edit + [...] + Language ComboBox
     const int row1Y = pad;
     const int row1H = ScaleDpi(25);
     const int browseW = ScaleDpi(34);
@@ -1934,7 +2457,6 @@ void LayoutControls() {
     x += browseW + gap;
     MoveWindow(g_app.hCmbLang, x, row1Y, w - pad - x, ScaleDpi(180), TRUE);
 
-    // Row 2: Compare + Asymmetric (Left) | Show GroupBox (Center) | Synchronize + Close (Right)
     const int row2Y = row1Y + row1H + ScaleDpi(8);
     const int row2H = ScaleDpi(78);
 
@@ -1970,7 +2492,6 @@ void LayoutControls() {
     MoveWindow(g_app.hBtnShowDups, dupX, btnTop, dupW, halfH, TRUE);
     MoveWindow(g_app.hBtnShowSingles, dupX, btnTop + halfH + ScaleDpi(2), dupW, halfH, TRUE);
 
-    // Row 3: Dynamic Extension Bar
     const int row3Y = row2Y + row2H + ScaleDpi(8);
     const int extBtnH = ScaleDpi(24);
     const int extGapX = ScaleDpi(5);
@@ -2002,14 +2523,12 @@ void LayoutControls() {
 
     const int extBarBottom = curY + extBtnH;
 
-    // Bottom Bar
     const int bottomH = ScaleDpi(24);
     const int bottomY = h - pad - bottomH;
     const int progW = ScaleDpi(210);
     MoveWindow(g_app.hProgress, w - pad - progW, bottomY + ScaleDpi(2), progW, bottomH - ScaleDpi(4), TRUE);
     MoveWindow(g_app.hStatusLabel, pad, bottomY, std::max(ScaleDpi(150), w - pad * 3 - progW), bottomH, TRUE);
 
-    // Center Virtual ListView
     const int listY = extBarBottom + ScaleDpi(8);
     const int listH = std::max(ScaleDpi(100), bottomY - ScaleDpi(8) - listY);
     const int listW = std::max(ScaleDpi(200), w - pad * 2);
@@ -2049,7 +2568,6 @@ void ApplyLanguageToUi() {
     SetWindowTextW(g_app.hLblExt, tr.lblExtensions);
     SetWindowTextW(g_app.hBtnExtAll, tr.btnExtAll);
 
-    // Update dynamic "No ext." button if present
     for (auto& eb : g_app.extButtons) {
         if (eb.extKey.empty()) {
             eb.label = tr.btnNoExt;
@@ -2058,7 +2576,6 @@ void ApplyLanguageToUi() {
         }
     }
 
-    // Update ListView column titles
     const wchar_t* colTitles[] = {
         tr.colNameLeft, tr.colSizeLeft, tr.colDateLeft,
         tr.colAction,
@@ -2167,13 +2684,16 @@ void SetUiBusy(bool busy, bool syncing) {
 // -----------------------------------------------------------------------------
 void StartCompare() {
     if (g_app.isScanning.load() || g_app.isSyncing.load()) return;
+    HideAutoCompletePopup();
 
     const LangStrings& tr = Tr();
     const std::wstring leftDir = TrimPath(GetWindowTextStr(g_app.hEditLeft));
     const std::wstring rightDir = TrimPath(GetWindowTextStr(g_app.hEditRight));
 
+    g_app.acSuppressChange = true;
     SetWindowTextW(g_app.hEditLeft, leftDir.c_str());
     SetWindowTextW(g_app.hEditRight, rightDir.c_str());
+    g_app.acSuppressChange = false;
 
     if (leftDir.empty() || rightDir.empty()) {
         MessageBoxW(g_app.hMain, tr.msgEnterBothDirs, L"TwinDisk", MB_ICONINFORMATION | MB_OK);
@@ -2294,6 +2814,7 @@ bool DeleteFileWin32(const SyncTask& task, const LangStrings& tr, std::wstring& 
 
 void StartSynchronize() {
     if (g_app.isScanning.load() || g_app.isSyncing.load()) return;
+    HideAutoCompletePopup();
 
     const LangStrings& tr = Tr();
     std::vector<SyncTask> tasks;
@@ -2429,7 +2950,7 @@ void StartSynchronize() {
 }
 
 // -----------------------------------------------------------------------------
-// Custom Draw Helpers (Colored Arrows in "Show:" & Action Colors in ListView)
+// Custom Draw Helpers (Colored Arrows, ListView Dark Rows, Owner-Draw ComboBox)
 // -----------------------------------------------------------------------------
 void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
     const int cy = (rc.top + rc.bottom) / 2;
@@ -2459,7 +2980,7 @@ void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
     } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        const COLORREF col = g_app.darkMode ? RGB(190, 190, 190) : RGB(60, 60, 60);
+        const COLORREF col = g_app.darkMode ? RGB(195, 195, 195) : RGB(60, 60, 60);
         HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
@@ -2498,12 +3019,20 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
         }
         const CompareItem& item = g_app.allItems[g_app.filteredIndices[row]];
         const bool isSelected = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+        const bool dark = g_app.darkMode;
 
         if (isSelected) {
+            if (dark) {
+                cd->clrTextBk = DARK_SEL_COLOR;
+                cd->clrText = DARK_TEXT_COLOR;
+            }
             return CDRF_DODEFAULT;
         }
 
-        const bool dark = g_app.darkMode;
+        if (dark) {
+            cd->clrTextBk = ((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR;
+        }
+
         COLORREF textCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT);
         switch (item.action) {
         case SyncAction::CopyL2R:     textCol = dark ? RGB(80, 210, 100)  : RGB(0, 128, 0);   break;
@@ -2536,6 +3065,51 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
     return CDRF_DODEFAULT;
 }
 
+void DrawOwnerLangComboItem(const DRAWITEMSTRUCT* dis) {
+    if (!dis || dis->itemID == static_cast<UINT>(-1)) return;
+    const bool dark = g_app.darkMode;
+    const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    const bool isFace = (dis->itemState & ODS_COMBOBOXEDIT) != 0;
+
+    COLORREF bgCol = dark ? DARK_EDIT_COLOR : GetSysColor(COLOR_WINDOW);
+    COLORREF txtCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT);
+    if (selected && !isFace) {
+        bgCol = dark ? DARK_SEL_COLOR : GetSysColor(COLOR_HIGHLIGHT);
+        txtCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_HIGHLIGHTTEXT);
+    }
+
+    HBRUSH brBg = CreateSolidBrush(bgCol);
+    FillRect(dis->hDC, &dis->rcItem, brBg);
+    DeleteObject(brBg);
+
+    if (isFace) {
+        HBRUSH brBorder = CreateSolidBrush(dark ? DARK_BORDER_COLOR : GetSysColor(COLOR_3DSHADOW));
+        FrameRect(dis->hDC, &dis->rcItem, brBorder);
+        DeleteObject(brBorder);
+
+        // Draw crisp dropdown chevron on right side
+        const int cx = dis->rcItem.right - ScaleDpi(12);
+        const int cy = (dis->rcItem.top + dis->rcItem.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, ScaleDpi(1)), txtCol);
+        HGDIOBJ oldPen = SelectObject(dis->hDC, pen);
+        MoveToEx(dis->hDC, cx - ScaleDpi(4), cy - ScaleDpi(2), nullptr);
+        LineTo(dis->hDC, cx, cy + ScaleDpi(2));
+        LineTo(dis->hDC, cx + ScaleDpi(4), cy - ScaleDpi(2));
+        SelectObject(dis->hDC, oldPen);
+        DeleteObject(pen);
+    }
+
+    if (dis->itemID < static_cast<UINT>(Lang::COUNT)) {
+        RECT textRc = dis->rcItem;
+        textRc.left += ScaleDpi(8);
+        textRc.right -= isFace ? ScaleDpi(20) : ScaleDpi(6);
+        SetBkMode(dis->hDC, TRANSPARENT);
+        SetTextColor(dis->hDC, txtCol);
+        DrawTextW(dis->hDC, kLangTable[dis->itemID].nativeName, -1, &textRc,
+                  DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Drag & Drop + Subclasses for Path Edits and Virtual ListView
 // -----------------------------------------------------------------------------
@@ -2553,14 +3127,52 @@ void HandleDropFiles(HDROP hDrop, HWND targetEdit) {
                 }
             }
         }
+        g_app.acSuppressChange = true;
         SetWindowTextW(targetEdit, dropped.c_str());
+        g_app.acSuppressChange = false;
     }
     DragFinish(hDrop);
 }
 
-LRESULT CALLBACK PathEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+LRESULT CALLBACK PathEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
     (void)uIdSubclass;
-    if (msg == WM_DROPFILES) {
+    if (uMsg == WM_GETDLGCODE) {
+        LRESULT code = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        if (lParam != 0) {
+            const auto* msg = reinterpret_cast<const MSG*>(lParam);
+            if (msg->message == WM_KEYDOWN) {
+                if (msg->wParam == VK_RETURN) {
+                    return code | DLGC_WANTMESSAGE;
+                }
+                if (msg->wParam == VK_ESCAPE && g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+                    return code | DLGC_WANTMESSAGE;
+                }
+                if (msg->wParam == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) == 0 &&
+                    (GetWindowTextLengthW(hwnd) > 0 || (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup))))
+                {
+                    return code | DLGC_WANTTAB;
+                }
+            }
+        }
+        return code;
+    }
+    if (uMsg == WM_NCPAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        PaintDarkControlBorder(hwnd);
+        return r;
+    }
+    if (uMsg == WM_SETFOCUS || uMsg == WM_KILLFOCUS) {
+        if (uMsg == WM_KILLFOCUS) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            if (!g_app.hAcPopup || WindowFromPoint(pt) != g_app.hAcPopup) {
+                HideAutoCompletePopup();
+            }
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+    }
+    if (uMsg == WM_DROPFILES) {
         if (!g_app.isScanning.load() && !g_app.isSyncing.load()) {
             HandleDropFiles(reinterpret_cast<HDROP>(wParam), hwnd);
         } else {
@@ -2568,18 +3180,47 @@ LRESULT CALLBACK PathEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         return 0;
     }
-    if (msg == WM_KEYDOWN) {
-        if (wParam == VK_RETURN || wParam == VK_F5) {
+    if (HandleEditAutoCompleteKeys(hwnd, uMsg, wParam)) {
+        return 0;
+    }
+    if (uMsg == WM_CHAR && wParam == VK_TAB) {
+        return 0;
+    }
+    if (uMsg == WM_TIMER && wParam == TIMER_AUTOCOMPLETE) {
+        KillTimer(hwnd, TIMER_AUTOCOMPLETE);
+        TriggerAsyncAutoComplete(hwnd);
+        return 0;
+    }
+    if (uMsg == WM_KEYDOWN) {
+        if (wParam == VK_RETURN) {
+            if (g_app.hAcPopup && IsWindowVisible(g_app.hAcPopup)) {
+                const int sel = static_cast<int>(SendMessageW(g_app.hAcPopup, LB_GETCURSEL, 0, 0));
+                if (sel != LB_ERR) {
+                    AcceptAutoCompleteItem(sel);
+                    return 0;
+                }
+                HideAutoCompletePopup();
+            }
+            StartCompare();
+            return 0;
+        }
+        if (wParam == VK_F5) {
             StartCompare();
             return 0;
         }
     }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
+    const LRESULT res = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+    if ((uMsg == WM_CHAR || uMsg == WM_PASTE || uMsg == WM_CUT || uMsg == WM_CLEAR) && !g_app.acSuppressChange) {
+        if (wParam != VK_RETURN && wParam != VK_ESCAPE && wParam != VK_TAB) {
+            SetTimer(hwnd, TIMER_AUTOCOMPLETE, 150, nullptr);
+        }
+    }
+    return res;
 }
 
-LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
     (void)uIdSubclass;
-    if (msg == WM_KEYDOWN) {
+    if (uMsg == WM_KEYDOWN) {
         if (wParam == VK_SPACE) {
             if (!g_app.isScanning.load() && !g_app.isSyncing.load()) {
                 int sel = -1;
@@ -2595,7 +3236,7 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
     }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
 // -----------------------------------------------------------------------------
@@ -2620,7 +3261,7 @@ void CreateMainControls(HWND hwnd) {
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 32, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_BROWSE_RIGHT)), g_app.hInst, nullptr);
     g_app.hCmbLang = CreateWindowExW(0, WC_COMBOBOXW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
         0, 0, 96, 180, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CMB_LANG)), g_app.hInst, nullptr);
 
     for (size_t i = 0; i < static_cast<size_t>(Lang::COUNT); ++i) {
@@ -2705,12 +3346,23 @@ void CreateMainControls(HWND hwnd) {
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
         0, 0, 400, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS_LABEL)), g_app.hInst, nullptr);
 
+    // Floating Autocomplete ListBox popup (shared across main edits and picker edit)
+    g_app.hAcPopup = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        L"LISTBOX",
+        L"",
+        WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+        0, 0, 300, 140,
+        hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AC_POPUP)),
+        g_app.hInst, nullptr);
+
     for (HWND ctrl : {
         g_app.hEditLeft, g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hEditRight, g_app.hBtnBrowseRight, g_app.hCmbLang,
         g_app.hBtnCompare, g_app.hChkAsymmetric, g_app.hGrpShow,
         g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
         g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose,
-        g_app.hLblExt, g_app.hBtnExtAll, g_app.hListView, g_app.hStatusLabel
+        g_app.hLblExt, g_app.hBtnExtAll, g_app.hListView, g_app.hStatusLabel, g_app.hAcPopup
     }) {
         SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
     }
@@ -2730,6 +3382,7 @@ void CreateMainControls(HWND hwnd) {
     SetWindowSubclass(g_app.hEditLeft, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hListView, ListViewSubclassProc, 1, 0);
+    SetWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1, 0);
 
     UpdateStatusLabel();
 }
@@ -2742,12 +3395,13 @@ void ApplyMainTheme() {
         dark ? reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg) : static_cast<LONG_PTR>(COLOR_3DFACE + 1));
     ApplyDwmDarkTitleBar(g_app.hMain, dark);
 
+    SetControlFlatBorder(g_app.hEditLeft, dark);
+    SetControlFlatBorder(g_app.hEditRight, dark);
+
     const wchar_t* btnTheme = dark ? L"DarkMode_Explorer" : nullptr;
     const wchar_t* editTheme = dark ? L"DarkMode_CFD" : nullptr;
-
-    ApplyUxTheme(g_app.hEditLeft, editTheme, nullptr);
-    ApplyUxTheme(g_app.hEditRight, editTheme, nullptr);
     ApplyUxTheme(g_app.hCmbLang, editTheme, nullptr);
+    ApplyUxTheme(g_app.hAcPopup, btnTheme, nullptr);
 
     for (HWND btn : {
         g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
@@ -2760,7 +3414,6 @@ void ApplyMainTheme() {
         ApplyUxTheme(eb.hwnd, btnTheme, nullptr);
     }
 
-    // Disable uxtheme on Checkbox/GroupBox in dark mode so WM_CTLCOLORSTATIC paints crisp light text
     if (dark) {
         ApplyUxTheme(g_app.hChkAsymmetric, L"", L"");
         ApplyUxTheme(g_app.hGrpShow, L"", L"");
@@ -2770,11 +3423,11 @@ void ApplyMainTheme() {
     }
 
     ApplyListViewTheme(g_app.hListView, dark);
-    RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
-LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
+LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
     case WM_CREATE:
         g_app.hMain = hwnd;
         CreateMainControls(hwnd);
@@ -2789,7 +3442,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_SIZE:
+        HideAutoCompletePopup();
         LayoutControls();
+        return 0;
+
+    case WM_MOVE:
+        HideAutoCompletePopup();
         return 0;
 
     case WM_SETTINGCHANGE: {
@@ -2801,6 +3459,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
         }
         return 0;
+    }
+
+    case WM_MEASUREITEM: {
+        auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+        if (mis && mis->CtlID == IDC_CMB_LANG) {
+            mis->itemHeight = static_cast<UINT>(ScaleDpi(21));
+            return TRUE;
+        }
+        break;
+    }
+
+    case WM_DRAWITEM: {
+        const auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+        if (dis && dis->CtlID == IDC_CMB_LANG) {
+            DrawOwnerLangComboItem(dis);
+            return TRUE;
+        }
+        break;
     }
 
     case WM_CTLCOLORSTATIC:
@@ -2874,22 +3550,28 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case IDC_BTN_BROWSE_LEFT: {
             std::wstring picked;
             if (ShowCustomFolderPicker(hwnd, GetWindowTextStr(g_app.hEditLeft), picked)) {
+                g_app.acSuppressChange = true;
                 SetWindowTextW(g_app.hEditLeft, picked.c_str());
+                g_app.acSuppressChange = false;
             }
             return 0;
         }
         case IDC_BTN_BROWSE_RIGHT: {
             std::wstring picked;
             if (ShowCustomFolderPicker(hwnd, GetWindowTextStr(g_app.hEditRight), picked)) {
+                g_app.acSuppressChange = true;
                 SetWindowTextW(g_app.hEditRight, picked.c_str());
+                g_app.acSuppressChange = false;
             }
             return 0;
         }
         case IDC_BTN_SWAP: {
             std::wstring l = GetWindowTextStr(g_app.hEditLeft);
             std::wstring r = GetWindowTextStr(g_app.hEditRight);
+            g_app.acSuppressChange = true;
             SetWindowTextW(g_app.hEditLeft, r.c_str());
             SetWindowTextW(g_app.hEditRight, l.c_str());
+            g_app.acSuppressChange = false;
             return 0;
         }
         case IDC_BTN_COMPARE:
@@ -2991,6 +3673,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
             }
+        } else if (nm->hwndFrom == ListView_GetHeader(g_app.hListView) && nm->code == NM_CUSTOMDRAW) {
+            return HandleDarkHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
         } else if (nm->code == NM_CUSTOMDRAW &&
                    (nm->idFrom == IDC_BTN_SHOW_L2R || nm->idFrom == IDC_BTN_SHOW_EQ ||
                     nm->idFrom == IDC_BTN_SHOW_DIFF || nm->idFrom == IDC_BTN_SHOW_R2L))
@@ -3005,6 +3689,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
         }
         break;
+    }
+
+    case WM_APP_AC_RESULTS: {
+        std::unique_ptr<AutoCompleteResult> res(reinterpret_cast<AutoCompleteResult*>(lParam));
+        if (res && res->generation == g_app.acGen.load(std::memory_order_relaxed)) {
+            ShowAutoCompleteResults(res->targetEdit, std::move(res->suggestions));
+        }
+        return 0;
     }
 
     case WM_APP_SCAN_DONE: {
@@ -3093,13 +3785,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (g_app.workerThread.joinable()) {
             g_app.workerThread.join();
         }
+        HideAutoCompletePopup();
         RemoveWindowSubclass(g_app.hEditLeft, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hListView, ListViewSubclassProc, 1);
+        RemoveWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1);
         PostQuitMessage(0);
         return 0;
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
 void EnableDpiAwareness() {
@@ -3124,10 +3818,11 @@ void EnableDpiAwareness() {
 // -----------------------------------------------------------------------------
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pCmdLine*/, int nCmdShow) {
     EnableDpiAwareness();
+    InitUxThemeDarkSupport();
 
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
+    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
     InitCommonControlsEx(&icc);
 
     g_app.hInst = hInstance;
@@ -3135,6 +3830,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     g_app.darkMode = IsWindowsDarkModeEnabled();
     g_app.hBrushDarkBg = CreateSolidBrush(DARK_BG_COLOR);
     g_app.hBrushDarkEdit = CreateSolidBrush(DARK_EDIT_COLOR);
+    g_app.hBrushDarkRowAlt = CreateSolidBrush(DARK_ROW_ALT_COLOR);
+
+    g_app.hIconBig = reinterpret_cast<HICON>(LoadImageW(
+        hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    g_app.hIconSmall = reinterpret_cast<HICON>(LoadImageW(
+        hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (!g_app.hIconBig) {
+        g_app.hIconBig = LoadIconW(nullptr, IDI_APPLICATION);
+    }
+    if (!g_app.hIconSmall) {
+        g_app.hIconSmall = g_app.hIconBig;
+    }
 
     HDC hdcScreen = GetDC(nullptr);
     g_app.dpi = GetDeviceCaps(hdcScreen, LOGPIXELSY);
@@ -3155,7 +3864,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     wcMain.lpfnWndProc = MainWndProc;
     wcMain.hInstance = hInstance;
     wcMain.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wcMain.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcMain.hIcon = g_app.hIconBig;
+    wcMain.hIconSm = g_app.hIconSmall;
     wcMain.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DFACE + 1);
     wcMain.lpszClassName = MAIN_WND_CLASS;
     RegisterClassExW(&wcMain);
@@ -3165,7 +3875,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     wcPicker.lpfnWndProc = FolderPickerWndProc;
     wcPicker.hInstance = hInstance;
     wcPicker.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wcPicker.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcPicker.hIcon = g_app.hIconBig;
+    wcPicker.hIconSm = g_app.hIconSmall;
     wcPicker.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DFACE + 1);
     wcPicker.lpszClassName = PICKER_WND_CLASS;
     RegisterClassExW(&wcPicker);
@@ -3187,10 +3898,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         if (argc >= 2) {
+            g_app.acSuppressChange = true;
             SetWindowTextW(g_app.hEditLeft, TrimPath(argv[1]).c_str());
+            g_app.acSuppressChange = false;
         }
         if (argc >= 3) {
+            g_app.acSuppressChange = true;
             SetWindowTextW(g_app.hEditRight, TrimPath(argv[2]).c_str());
+            g_app.acSuppressChange = false;
         }
         LocalFree(argv);
     }
@@ -3218,5 +3933,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     if (g_app.hFontBold) DeleteObject(g_app.hFontBold);
     if (g_app.hBrushDarkBg) DeleteObject(g_app.hBrushDarkBg);
     if (g_app.hBrushDarkEdit) DeleteObject(g_app.hBrushDarkEdit);
+    if (g_app.hBrushDarkRowAlt) DeleteObject(g_app.hBrushDarkRowAlt);
     return static_cast<int>(msg.wParam);
 }

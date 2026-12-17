@@ -1,5 +1,8 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0"
+#endif
+#ifndef MyWinVersion
+  #define MyWinVersion "1.0.0.0"
 #endif
 
 [Setup]
@@ -23,9 +26,10 @@ CloseApplications=yes
 RestartApplications=yes
 UninstallDisplayIcon={app}\TwinDisk.exe
 UninstallDisplayName=TwinDisk {#MyAppVersion}
-VersionInfoVersion={#MyAppVersion}
+SetupIconFile=twindisk.ico
+VersionInfoVersion={#MyWinVersion}
 VersionInfoProductName=TwinDisk
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyWinVersion}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest

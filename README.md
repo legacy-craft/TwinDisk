@@ -14,9 +14,10 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
 - **Pure Native Win32 C++20 (Zero Dependencies):** Built exclusively with standard Win32 APIs (`user32`, `gdi32`, `comctl32` v6 Visual Styles, `shell32`, `advapi32`). No Qt, wxWidgets, MFC, .NET, or external DLLs.
 - **No `explorer.exe` Dependency:** Designed to run reliably even in minimal or alternative Windows shells. Never calls `SHBrowseForFolder`, `IFileOpenDialog`, `SHFileOperation`, or `IShellFolder`.
-  - Direct editable path boxes with `WM_DROPFILES` Drag & Drop support.
+  - Direct editable path boxes with `WM_DROPFILES` Drag & Drop and pure-Win32 `Tab` / dropdown filesystem autocomplete.
   - Command-line support: `TwinDisk.exe "<left_dir>" "<right_dir>"`.
-  - Custom pure-Win32 modal folder picker powered by `GetLogicalDriveStringsW` and `FindFirstFileExW`.
+  - Custom pure-Win32 modal folder picker with expandable drive/folder tree (`SysTreeView32`) and folder list (`SysListView32`) powered by `GetLogicalDriveStringsW` and `FindFirstFileExW`.
+- **Native Windows 10/11 Dark Mode Support:** Automatically adapts borders, `ListView` rows, headers, tree controls, and dropdowns to the active Windows theme.
 - **Fast Non-Recursive Parallel Scanner (VPN / SMB Optimized):**
   - Scans Left and Right folders simultaneously on parallel threads using `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`), skipping subdirectories and avoiding shell icon extraction latency.
   - 2-second timestamp tolerance (`20000000` 100ns units) to avoid false diffs between local NTFS and remote SMB shares.
@@ -52,8 +53,8 @@ The included workflow (`.github/workflows/build.yml`) runs on `windows-latest`, 
 
 The installer uses a fixed `AppId` GUID, detects any previously installed version in the Windows Registry, preserves the existing installation folder (`UsePreviousAppDir=yes`) and scope (`UsePreviousPrivileges=yes`), and closes any running instance (`CloseApplications=yes`) for clean in-place upgrades.
 
-- Pushing to `main`/`master` generates version `1.0.<run_number>`.
-- Pushing a version tag (e.g., `git tag v1.2.0 && git push origin v1.2.0`) compiles version `1.2.0` and automatically publishes a GitHub Release with `TwinDisk-Setup-1.2.0.0.exe` attached.
+- Pushing to `main`/`master` generates version `<latest_tag>.<run_number>` (e.g., `1.0.<run_number>`).
+- Pushing a version tag (e.g., `git tag v1.0 && git push origin v1.0`) compiles version `1.0` and automatically publishes a GitHub Release with `TwinDisk-Setup-1.0.exe` attached.
 
 ---
 
