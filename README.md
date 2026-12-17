@@ -24,7 +24,7 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 - **Interactive Filtering & Dynamic Extension Bar:**
   - Status toggle buttons (`L->R`, `Equal`, `Diff`, `R->L`) plus `Duplicates` and `Singles` toggles.
   - **Asymmetric (Mirror) mode** to mark orphan files on the right for deletion (`X`).
-  - **Dynamic extension toggle bar** automatically generated from the unique file extensions found in the scanned folders (with `[ All ]` toggle and automatic multi-row wrapping).
+  - **Dynamic extension toggle bar** automatically generated from the unique file extensions found in the scanned folders (with `[ All ]` toggle, automatic multi-row wrapping, and automatic exclusion of trailing numeric PTC Creo revision suffixes such as `.1`, `.22`, `.697` so `.prt.N`/`.drw.N` group cleanly under `.prt`/`.drw`).
   - Virtual `ListView` (`LVS_OWNERDATA`) with `NM_CUSTOMDRAW` color coding and click / `Space` action cycling (`->` / `<-` / `Ignore`).
 - **4-Thread Parallel Copy Engine:**
   - Synchronizes **only the currently visible, filtered files** with active actions.

@@ -41,6 +41,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -201,10 +202,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Compare (F5)",
         L"Asymmetric (Mirror: delete orphans on right)",
         L"Show:",
-        L"     L->R",
-        L"     Equal",
-        L"     Diff",
-        L"     R->L",
+        L"L->R",
+        L"Equal",
+        L"Diff",
+        L"R->L",
         L"Duplicates",
         L"Singles",
         L"Synchronize",
@@ -263,10 +264,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Comparer (F5)",
         L"Asymétrique (Miroir : supprimer orphelins à droite)",
         L"Afficher :",
-        L"     G->D",
-        L"     Égaux",
-        L"     Diff.",
-        L"     D->G",
+        L"G->D",
+        L"Égaux",
+        L"Diff.",
+        L"D->G",
         L"Doublons",
         L"Uniques",
         L"Synchroniser",
@@ -325,10 +326,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Confronta (F5)",
         L"Asimmetrico (Mirror: elimina orfani a Dx)",
         L"Mostra:",
-        L"     Sx->Dx",
-        L"     Identici",
-        L"     Diversi",
-        L"     Dx->Sx",
+        L"Sx->Dx",
+        L"Identici",
+        L"Diversi",
+        L"Dx->Sx",
         L"Duplicati",
         L"Singoli",
         L"Sincronizza",
@@ -387,10 +388,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Comparar (F5)",
         L"Asimétrico (Espejo: eliminar huérfanos a la Der.)",
         L"Mostrar:",
-        L"     Iz->De",
-        L"     Iguales",
-        L"     Dif.",
-        L"     De->Iz",
+        L"Iz->De",
+        L"Iguales",
+        L"Dif.",
+        L"De->Iz",
         L"Duplicados",
         L"Únicos",
         L"Sincronizar",
@@ -449,10 +450,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Vergleichen (F5)",
         L"Asymmetrisch (Spiegeln: Verwaiste rechts löschen)",
         L"Anzeigen:",
-        L"     L->R",
-        L"     Gleich",
-        L"     Ungl.",
-        L"     R->L",
+        L"L->R",
+        L"Gleich",
+        L"Ungl.",
+        L"R->L",
         L"Duplikate",
         L"Einzelne",
         L"Synchronisieren",
@@ -511,10 +512,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Jämför (F5)",
         L"Asymmetrisk (Spegla: ta bort överblivna till höger)",
         L"Visa:",
-        L"     V->H",
-        L"     Lika",
-        L"     Olika",
-        L"     H->V",
+        L"V->H",
+        L"Lika",
+        L"Olika",
+        L"H->V",
         L"Dubbletter",
         L"Ensamma",
         L"Synkronisera",
@@ -684,16 +685,36 @@ bool DirectoryExistsWin32(const std::wstring& path) {
     return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
 }
 
+bool IsAllAsciiDigits(std::wstring_view s) {
+    if (s.empty()) return false;
+    for (wchar_t ch : s) {
+        if (ch < L'0' || ch > L'9') return false;
+    }
+    return true;
+}
+
 std::wstring ExtractExtensionLower(const std::wstring& filename) {
-    const size_t dot = filename.rfind(L'.');
-    if (dot == std::wstring::npos || dot == 0 || dot == filename.size() - 1) {
-        return L"";
+    size_t end = filename.size();
+    while (end > 0) {
+        const size_t dot = filename.rfind(L'.', end - 1);
+        if (dot == std::wstring::npos || dot == 0 || dot >= end - 1) {
+            return L"";
+        }
+        const std::wstring_view token(filename.data() + dot + 1, end - (dot + 1));
+        if (IsAllAsciiDigits(token)) {
+            // Exclude numeric PTC Creo version extensions (.1, .22, .697, ...)
+            end = dot;
+            continue;
+        }
+        std::wstring ext;
+        ext.reserve(token.size() + 1);
+        ext.push_back(L'.');
+        for (wchar_t ch : token) {
+            ext.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        }
+        return ext;
     }
-    std::wstring ext = filename.substr(dot);
-    for (wchar_t& ch : ext) {
-        ch = static_cast<wchar_t>(std::towlower(ch));
-    }
-    return ext;
+    return L"";
 }
 
 std::wstring FormatSizeSpaced(uint64_t size) {
@@ -798,7 +819,8 @@ struct ExtButton {
     int          id = 0;
     std::wstring extKey;
     std::wstring label;
-    int          width = 60;
+    int          width = 56;
+    bool         checked = false;
 };
 
 struct SyncTask {
@@ -837,6 +859,8 @@ struct AppState {
     HBRUSH    hBrushDarkBg = nullptr;
     HBRUSH    hBrushDarkEdit = nullptr;
     HBRUSH    hBrushDarkRowAlt = nullptr;
+    HBRUSH    hBrushLightBg = nullptr;
+    HBRUSH    hBrushLightEdit = nullptr;
     int       dpi = 96;
     Lang      lang = Lang::EN;
     bool      darkMode = false;
@@ -861,6 +885,16 @@ struct AppState {
     HWND hBtnShowSingles = nullptr;
     HWND hBtnSync = nullptr;
     HWND hBtnClose = nullptr;
+
+    // Filter / Toggle States (owner-drawn)
+    bool optAsymmetric = false;
+    bool showL2R = true;
+    bool showEq = false;
+    bool showDiff = true;
+    bool showR2L = true;
+    bool showDups = true;
+    bool showSingles = true;
+    bool extAll = true;
 
     // Row 3 Dynamic Extension Bar
     HWND                   hLblExt = nullptr;
@@ -959,16 +993,42 @@ void SaveLanguagePreference(Lang lang) {
 }
 
 // -----------------------------------------------------------------------------
-// Windows 10/11 Dark Mode Engine
+// Windows 10/11 Fluent Dark & Light Theme Engine
 // -----------------------------------------------------------------------------
-constexpr COLORREF DARK_BG_COLOR       = RGB(28, 28, 28);
-constexpr COLORREF DARK_ROW_ALT_COLOR  = RGB(35, 35, 35);
-constexpr COLORREF DARK_EDIT_COLOR     = RGB(42, 42, 42);
-constexpr COLORREF DARK_HEADER_COLOR   = RGB(40, 40, 40);
-constexpr COLORREF DARK_BORDER_COLOR   = RGB(74, 74, 74);
-constexpr COLORREF DARK_FOCUS_BORDER   = RGB(96, 165, 250);
-constexpr COLORREF DARK_TEXT_COLOR     = RGB(240, 240, 240);
-constexpr COLORREF DARK_SEL_COLOR      = RGB(52, 84, 134);
+constexpr COLORREF DARK_BG_COLOR       = RGB(30, 30, 32);
+constexpr COLORREF DARK_SURFACE_COLOR  = RGB(38, 38, 42);
+constexpr COLORREF DARK_ROW_ALT_COLOR  = RGB(36, 36, 40);
+constexpr COLORREF DARK_EDIT_COLOR     = RGB(45, 45, 50);
+constexpr COLORREF DARK_HEADER_COLOR   = RGB(40, 40, 45);
+constexpr COLORREF DARK_BTN_COLOR      = RGB(50, 50, 56);
+constexpr COLORREF DARK_BTN_HOVER      = RGB(64, 64, 72);
+constexpr COLORREF DARK_BTN_ACTIVE     = RGB(28, 56, 86);
+constexpr COLORREF DARK_BORDER_COLOR   = RGB(68, 68, 76);
+constexpr COLORREF DARK_FOCUS_BORDER   = RGB(78, 161, 255);
+constexpr COLORREF DARK_TEXT_COLOR     = RGB(240, 240, 244);
+constexpr COLORREF DARK_MUTED_TEXT     = RGB(158, 158, 168);
+constexpr COLORREF DARK_SEL_COLOR      = RGB(38, 79, 120);
+
+constexpr COLORREF LIGHT_BG_COLOR      = RGB(243, 244, 247);
+constexpr COLORREF LIGHT_SURFACE_COLOR = RGB(255, 255, 255);
+constexpr COLORREF LIGHT_ROW_ALT_COLOR = RGB(248, 249, 252);
+constexpr COLORREF LIGHT_EDIT_COLOR    = RGB(255, 255, 255);
+constexpr COLORREF LIGHT_HEADER_COLOR  = RGB(238, 240, 244);
+constexpr COLORREF LIGHT_BTN_COLOR     = RGB(255, 255, 255);
+constexpr COLORREF LIGHT_BTN_HOVER     = RGB(241, 243, 248);
+constexpr COLORREF LIGHT_BTN_ACTIVE    = RGB(228, 241, 253);
+constexpr COLORREF LIGHT_BORDER_COLOR  = RGB(206, 209, 218);
+constexpr COLORREF LIGHT_FOCUS_BORDER  = RGB(0, 120, 212);
+constexpr COLORREF LIGHT_TEXT_COLOR    = RGB(27, 27, 32);
+constexpr COLORREF LIGHT_MUTED_TEXT    = RGB(104, 108, 118);
+constexpr COLORREF LIGHT_SEL_COLOR     = RGB(204, 228, 247);
+
+constexpr COLORREF ACCENT_BLUE         = RGB(0, 120, 212);
+constexpr COLORREF ACCENT_BLUE_HOVER   = RGB(24, 134, 220);
+constexpr COLORREF ACCENT_GREEN        = RGB(16, 124, 16);
+constexpr COLORREF ACCENT_GREEN_HOVER  = RGB(22, 142, 22);
+constexpr COLORREF ACCENT_RED          = RGB(196, 43, 28);
+constexpr COLORREF ACCENT_RED_HOVER    = RGB(214, 56, 40);
 
 bool IsWindowsDarkModeEnabled() {
     HKEY hKey = nullptr;
@@ -992,7 +1052,6 @@ bool IsWindowsDarkModeEnabled() {
 void InitUxThemeDarkSupport() {
     HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
     if (!hUx) return;
-    // Ordinal 135: SetPreferredAppMode(AllowDark = 1) on Win10 1903+/Win11 (or AllowDarkModeForApp(TRUE) on 1809)
     using SetPrefModeFn = int(WINAPI*)(int);
     auto setPrefMode = reinterpret_cast<SetPrefModeFn>(
         reinterpret_cast<void*>(GetProcAddress(hUx, MAKEINTRESOURCEA(135))));
@@ -1033,31 +1092,29 @@ void ApplyUxTheme(HWND hwnd, const wchar_t* subApp, const wchar_t* subId) {
     }
 }
 
-void SetControlFlatBorder(HWND hwnd, bool flatDark) {
+void SetControlFlatBorder(HWND hwnd) {
     if (!hwnd) return;
     LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if (flatDark) {
-        exStyle &= ~WS_EX_CLIENTEDGE;
-        style |= WS_BORDER;
-    } else {
-        exStyle |= WS_EX_CLIENTEDGE;
-        style &= ~WS_BORDER;
-    }
+    exStyle &= ~WS_EX_CLIENTEDGE;
+    style |= WS_BORDER;
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
     SetWindowLongPtrW(hwnd, GWL_STYLE, style);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
-void PaintDarkControlBorder(HWND hwnd) {
-    if (!g_app.darkMode) return;
+void PaintControlBorder(HWND hwnd) {
+    if (!hwnd) return;
     HDC hdc = GetWindowDC(hwnd);
     if (!hdc) return;
     RECT rc{};
     GetWindowRect(hwnd, &rc);
     OffsetRect(&rc, -rc.left, -rc.top);
-    const COLORREF borderCol = (GetFocus() == hwnd) ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR;
+    const bool focused = (GetFocus() == hwnd);
+    const COLORREF borderCol = g_app.darkMode
+        ? (focused ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR)
+        : (focused ? LIGHT_FOCUS_BORDER : LIGHT_BORDER_COLOR);
     HBRUSH br = CreateSolidBrush(borderCol);
     FrameRect(hdc, &rc, br);
     DeleteObject(br);
@@ -1066,8 +1123,8 @@ void PaintDarkControlBorder(HWND hwnd) {
 
 void ApplyListViewTheme(HWND hLv, bool dark) {
     if (!hLv) return;
-    SetControlFlatBorder(hLv, dark);
-    ListView_SetExtendedListViewStyleEx(hLv, LVS_EX_GRIDLINES, dark ? 0 : LVS_EX_GRIDLINES);
+    SetControlFlatBorder(hLv);
+    ListView_SetExtendedListViewStyleEx(hLv, LVS_EX_GRIDLINES, 0);
 
     if (dark) {
         ApplyUxTheme(hLv, L"DarkMode_Explorer", nullptr);
@@ -1078,28 +1135,32 @@ void ApplyListViewTheme(HWND hLv, bool dark) {
     } else {
         ApplyUxTheme(hLv, L"Explorer", nullptr);
         ApplyUxTheme(ListView_GetHeader(hLv), nullptr, nullptr);
-        ListView_SetBkColor(hLv, GetSysColor(COLOR_WINDOW));
-        ListView_SetTextBkColor(hLv, GetSysColor(COLOR_WINDOW));
-        ListView_SetTextColor(hLv, GetSysColor(COLOR_WINDOWTEXT));
+        ListView_SetBkColor(hLv, LIGHT_SURFACE_COLOR);
+        ListView_SetTextBkColor(hLv, LIGHT_SURFACE_COLOR);
+        ListView_SetTextColor(hLv, LIGHT_TEXT_COLOR);
     }
     InvalidateRect(hLv, nullptr, TRUE);
 }
 
-LRESULT HandleDarkHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd) {
-    if (!g_app.darkMode) return CDRF_DODEFAULT;
+LRESULT HandleHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd, int sortCol = -1, bool sortAsc = true) {
+    const bool dark = g_app.darkMode;
     switch (cd->nmcd.dwDrawStage) {
     case CDDS_PREPAINT:
         return CDRF_NOTIFYITEMDRAW;
     case CDDS_ITEMPREPAINT: {
         RECT rc = cd->nmcd.rc;
-        HBRUSH bg = CreateSolidBrush(DARK_HEADER_COLOR);
+        const COLORREF hdrBg = dark ? DARK_HEADER_COLOR : LIGHT_HEADER_COLOR;
+        const COLORREF hdrBorder = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+        const COLORREF hdrText = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+
+        HBRUSH bg = CreateSolidBrush(hdrBg);
         FillRect(cd->nmcd.hdc, &rc, bg);
         DeleteObject(bg);
 
-        HPEN sepPen = CreatePen(PS_SOLID, 1, DARK_BORDER_COLOR);
+        HPEN sepPen = CreatePen(PS_SOLID, 1, hdrBorder);
         HGDIOBJ oldPen = SelectObject(cd->nmcd.hdc, sepPen);
-        MoveToEx(cd->nmcd.hdc, rc.right - 1, rc.top + 2, nullptr);
-        LineTo(cd->nmcd.hdc, rc.right - 1, rc.bottom - 2);
+        MoveToEx(cd->nmcd.hdc, rc.right - 1, rc.top + ScaleDpi(4), nullptr);
+        LineTo(cd->nmcd.hdc, rc.right - 1, rc.bottom - ScaleDpi(4));
         MoveToEx(cd->nmcd.hdc, rc.left, rc.bottom - 1, nullptr);
         LineTo(cd->nmcd.hdc, rc.right, rc.bottom - 1);
         SelectObject(cd->nmcd.hdc, oldPen);
@@ -1112,9 +1173,14 @@ LRESULT HandleDarkHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd) {
         hdi.cchTextMax = static_cast<int>(_countof(textBuf));
         SendMessageW(hHeader, HDM_GETITEMW, static_cast<WPARAM>(cd->nmcd.dwItemSpec), reinterpret_cast<LPARAM>(&hdi));
 
+        std::wstring label(textBuf);
+        if (static_cast<int>(cd->nmcd.dwItemSpec) == sortCol) {
+            label += sortAsc ? L" \u25B2" : L" \u25BC";
+        }
+
         SetBkMode(cd->nmcd.hdc, TRANSPARENT);
-        SetTextColor(cd->nmcd.hdc, DARK_TEXT_COLOR);
-        HGDIOBJ oldFont = SelectObject(cd->nmcd.hdc, g_app.hFont);
+        SetTextColor(cd->nmcd.hdc, hdrText);
+        HGDIOBJ oldFont = SelectObject(cd->nmcd.hdc, g_app.hFontBold ? g_app.hFontBold : g_app.hFont);
 
         UINT dtFmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
         if ((hdi.fmt & HDF_RIGHT) != 0) dtFmt |= DT_RIGHT;
@@ -1122,12 +1188,144 @@ LRESULT HandleDarkHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd) {
         else dtFmt |= DT_LEFT;
 
         InflateRect(&rc, -ScaleDpi(6), 0);
-        DrawTextW(cd->nmcd.hdc, textBuf, -1, &rc, dtFmt);
+        DrawTextW(cd->nmcd.hdc, label.c_str(), -1, &rc, dtFmt);
         SelectObject(cd->nmcd.hdc, oldFont);
         return CDRF_SKIPDEFAULT;
     }
     }
     return CDRF_DODEFAULT;
+}
+
+LRESULT CALLBACK OwnerButtonSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    (void)uIdSubclass;
+    switch (uMsg) {
+    case WM_MOUSEMOVE:
+        if (!GetPropW(hwnd, L"TD_HOV")) {
+            SetPropW(hwnd, L"TD_HOV", reinterpret_cast<HANDLE>(1));
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (GetPropW(hwnd, L"TD_HOV")) {
+            RemovePropW(hwnd, L"TD_HOV");
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_NCDESTROY:
+        RemovePropW(hwnd, L"TD_HOV");
+        RemoveWindowSubclass(hwnd, OwnerButtonSubclassProc, uIdSubclass);
+        break;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
+LRESULT CALLBACK GroupBoxSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    (void)uIdSubclass;
+    if (uMsg == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (uMsg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+
+        const bool dark = g_app.darkMode;
+        const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
+        const COLORREF cardBg = dark ? DARK_SURFACE_COLOR : RGB(249, 250, 252);
+        const COLORREF borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+        const COLORREF txtCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+
+        HBRUSH brParent = CreateSolidBrush(parentBg);
+        FillRect(hdc, &rc, brParent);
+        DeleteObject(brParent);
+
+        RECT cardRc = rc;
+        cardRc.top += ScaleDpi(7);
+        HBRUSH brCard = CreateSolidBrush(cardBg);
+        HPEN penCard = CreatePen(PS_SOLID, 1, borderCol);
+        HGDIOBJ oldBr = SelectObject(hdc, brCard);
+        HGDIOBJ oldPen = SelectObject(hdc, penCard);
+        const int radius = ScaleDpi(6);
+        RoundRect(hdc, cardRc.left, cardRc.top, cardRc.right, cardRc.bottom, radius, radius);
+        SelectObject(hdc, oldBr);
+        SelectObject(hdc, oldPen);
+        DeleteObject(brCard);
+        DeleteObject(penCard);
+
+        const std::wstring title = GetWindowTextStr(hwnd);
+        if (!title.empty()) {
+            HGDIOBJ oldFont = SelectObject(hdc, g_app.hFontBold ? g_app.hFontBold : g_app.hFont);
+            SIZE sz{};
+            GetTextExtentPoint32W(hdc, title.c_str(), static_cast<int>(title.size()), &sz);
+            RECT lblRc{
+                rc.left + ScaleDpi(10),
+                rc.top,
+                rc.left + ScaleDpi(18) + sz.cx,
+                rc.top + ScaleDpi(15)
+            };
+            HBRUSH brLbl = CreateSolidBrush(parentBg);
+            FillRect(hdc, &lblRc, brLbl);
+            DeleteObject(brLbl);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, txtCol);
+            DrawTextW(hdc, title.c_str(), -1, &lblRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            SelectObject(hdc, oldFont);
+        }
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
+LRESULT CALLBACK ProgressSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    (void)uIdSubclass;
+    if (uMsg == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (uMsg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+
+        const bool dark = g_app.darkMode;
+        const COLORREF trackCol = dark ? DARK_EDIT_COLOR : RGB(229, 231, 235);
+        const COLORREF borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+
+        HBRUSH brTrack = CreateSolidBrush(trackCol);
+        FillRect(hdc, &rc, brTrack);
+        DeleteObject(brTrack);
+
+        PBRANGE range{};
+        SendMessageW(hwnd, PBM_GETRANGE, FALSE, reinterpret_cast<LPARAM>(&range));
+        const int pos = static_cast<int>(SendMessageW(hwnd, PBM_GETPOS, 0, 0));
+        const int span = range.iHigh - range.iLow;
+        if (span > 0 && pos > range.iLow) {
+            const int clamped = std::min(pos, range.iHigh);
+            const int innerW = std::max(0, static_cast<int>(rc.right - rc.left) - 2);
+            const int fillW = MulDiv(innerW, clamped - range.iLow, span);
+            if (fillW > 0) {
+                RECT fillRc{ rc.left + 1, rc.top + 1, rc.left + 1 + fillW, rc.bottom - 1 };
+                HBRUSH brFill = CreateSolidBrush(ACCENT_BLUE);
+                FillRect(hdc, &fillRc, brFill);
+                DeleteObject(brFill);
+            }
+        }
+
+        HBRUSH brBorder = CreateSolidBrush(borderCol);
+        FrameRect(hdc, &rc, brBorder);
+        DeleteObject(brBorder);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
 // -----------------------------------------------------------------------------
@@ -1915,7 +2113,7 @@ LRESULT CALLBACK PickerEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
     }
     if (uMsg == WM_NCPAINT) {
         const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
-        PaintDarkControlBorder(hwnd);
+        PaintControlBorder(hwnd);
         return r;
     }
     if (uMsg == WM_SETFOCUS || uMsg == WM_KILLFOCUS) {
@@ -1966,6 +2164,17 @@ LRESULT CALLBACK PickerEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
 
 LRESULT CALLBACK PickerListSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
+    if (uMsg == WM_NCPAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        PaintControlBorder(hwnd);
+        return r;
+    }
+    if (uMsg == WM_NOTIFY) {
+        const auto* nm = reinterpret_cast<const NMHDR*>(lParam);
+        if (nm->hwndFrom == ListView_GetHeader(hwnd) && nm->code == NM_CUSTOMDRAW) {
+            return HandleHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
+        }
+    }
     auto* st = reinterpret_cast<FolderPickerState*>(dwRefData);
     if (uMsg == WM_KEYDOWN && st) {
         if (wParam == VK_BACK) {
@@ -1983,6 +2192,18 @@ LRESULT CALLBACK PickerListSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
     return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
+LRESULT CALLBACK PickerTreeSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    (void)uIdSubclass;
+    if (uMsg == WM_NCPAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        PaintControlBorder(hwnd);
+        return r;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
+void DrawOwnerButton(const DRAWITEMSTRUCT* dis);
+
 LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     auto* st = reinterpret_cast<FolderPickerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
@@ -1997,6 +2218,14 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
             PickerLayout(*st, LOWORD(lParam), HIWORD(lParam));
         }
         return 0;
+    case WM_DRAWITEM: {
+        const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (dis && dis->CtlType == ODT_BUTTON) {
+            DrawOwnerButton(dis);
+            return TRUE;
+        }
+        break;
+    }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         HDC hdc = reinterpret_cast<HDC>(wParam);
@@ -2007,18 +2236,21 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
             return reinterpret_cast<LRESULT>(g_app.hBrushDarkBg);
         }
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
-        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
+        SetBkColor(hdc, LIGHT_BG_COLOR);
+        SetTextColor(hdc, LIGHT_TEXT_COLOR);
+        return reinterpret_cast<LRESULT>(g_app.hBrushLightBg);
     }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
         if (g_app.darkMode) {
-            HDC hdc = reinterpret_cast<HDC>(wParam);
             SetBkColor(hdc, DARK_EDIT_COLOR);
             SetTextColor(hdc, DARK_TEXT_COLOR);
             return reinterpret_cast<LRESULT>(g_app.hBrushDarkEdit);
         }
-        break;
+        SetBkColor(hdc, LIGHT_EDIT_COLOR);
+        SetTextColor(hdc, LIGHT_TEXT_COLOR);
+        return reinterpret_cast<LRESULT>(g_app.hBrushLightEdit);
     }
     case WM_COMMAND:
         if (!st) break;
@@ -2071,21 +2303,27 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
                     PickerUpdateSelectionLabel(*st);
                     return 0;
                 }
-                if (nm->code == NM_CUSTOMDRAW && g_app.darkMode) {
+                if (nm->code == NM_CUSTOMDRAW) {
                     auto* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(lParam);
                     if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
                         return CDRF_NOTIFYITEMDRAW;
                     }
                     if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-                        const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+                        const bool dark = g_app.darkMode;
                         const size_t row = static_cast<size_t>(cd->nmcd.dwItemSpec);
-                        cd->clrTextBk = sel ? DARK_SEL_COLOR : (((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR);
-                        cd->clrText = DARK_TEXT_COLOR;
+                        const bool sel = (ListView_GetItemState(st->hList, static_cast<int>(row), LVIS_SELECTED) & LVIS_SELECTED) != 0;
+                        if (sel) {
+                            cd->clrTextBk = dark ? DARK_SEL_COLOR : LIGHT_SEL_COLOR;
+                            cd->clrText = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+                        } else {
+                            cd->clrTextBk = dark
+                                ? (((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR)
+                                : (((row % 2) == 0) ? LIGHT_SURFACE_COLOR : LIGHT_ROW_ALT_COLOR);
+                            cd->clrText = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+                        }
                         return CDRF_NEWFONT;
                     }
                 }
-            } else if (nm->hwndFrom == ListView_GetHeader(st->hList) && nm->code == NM_CUSTOMDRAW) {
-                return HandleDarkHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
             }
         }
         break;
@@ -2116,28 +2354,28 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
         WS_EX_DLGMODALFRAME,
         PICKER_WND_CLASS,
         tr.pkTitle,
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE | WS_CLIPCHILDREN,
         x, y, dlgW, dlgH,
         hOwner, nullptr, g_app.hInst, &st);
 
     if (!st.hDlg) return false;
 
-    st.hEditPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+    st.hEditPath = CreateWindowExW(0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
         0, 0, 100, 24, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_EDIT_PATH)), g_app.hInst, nullptr);
     st.hBtnGo = CreateWindowExW(0, L"BUTTON", tr.pkGo,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 50, 24, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_GO)), g_app.hInst, nullptr);
     st.hBtnUp = CreateWindowExW(0, L"BUTTON", tr.pkUp,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 70, 24, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_UP)), g_app.hInst, nullptr);
 
-    st.hTree = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+    st.hTree = CreateWindowExW(0, WC_TREEVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
         0, 0, 220, 260, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_TREE)), g_app.hInst, nullptr);
 
-    st.hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+    st.hList = CreateWindowExW(0, WC_LISTVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
         0, 0, 320, 260, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_LIST)), g_app.hInst, nullptr);
     ListView_SetExtendedListViewStyle(st.hList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
@@ -2155,34 +2393,35 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
         0, 0, 200, 20, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_LBL_SELECTED)), g_app.hInst, nullptr);
 
     st.hBtnOk = CreateWindowExW(0, L"BUTTON", tr.pkBtnSelect,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 130, 26, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_OK)), g_app.hInst, nullptr);
     st.hBtnCancel = CreateWindowExW(0, L"BUTTON", tr.pkBtnCancel,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 96, 26, st.hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PK_BTN_CANCEL)), g_app.hInst, nullptr);
 
     for (HWND hCtrl : { st.hEditPath, st.hBtnGo, st.hBtnUp, st.hTree, st.hList, st.hLblSelected, st.hBtnOk, st.hBtnCancel }) {
         SendMessageW(hCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
     }
+    SendMessageW(st.hEditPath, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(ScaleDpi(6), ScaleDpi(6)));
 
-    if (g_app.darkMode) {
-        SetClassLongPtrW(st.hDlg, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg));
-        ApplyDwmDarkTitleBar(st.hDlg, true);
-        SetControlFlatBorder(st.hEditPath, true);
-        SetControlFlatBorder(st.hTree, true);
-        ApplyUxTheme(st.hBtnGo, L"DarkMode_Explorer", nullptr);
-        ApplyUxTheme(st.hBtnUp, L"DarkMode_Explorer", nullptr);
-        ApplyUxTheme(st.hBtnOk, L"DarkMode_Explorer", nullptr);
-        ApplyUxTheme(st.hBtnCancel, L"DarkMode_Explorer", nullptr);
-        ApplyUxTheme(st.hTree, L"DarkMode_Explorer", nullptr);
-        TreeView_SetBkColor(st.hTree, DARK_BG_COLOR);
-        TreeView_SetTextColor(st.hTree, DARK_TEXT_COLOR);
-        TreeView_SetLineColor(st.hTree, DARK_BORDER_COLOR);
-        ApplyListViewTheme(st.hList, true);
-    }
+    SetClassLongPtrW(
+        st.hDlg, GCLP_HBRBACKGROUND,
+        reinterpret_cast<LONG_PTR>(g_app.darkMode ? g_app.hBrushDarkBg : g_app.hBrushLightBg));
+    ApplyDwmDarkTitleBar(st.hDlg, g_app.darkMode);
+    SetControlFlatBorder(st.hEditPath);
+    SetControlFlatBorder(st.hTree);
+    ApplyUxTheme(st.hTree, g_app.darkMode ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    TreeView_SetBkColor(st.hTree, g_app.darkMode ? DARK_BG_COLOR : LIGHT_SURFACE_COLOR);
+    TreeView_SetTextColor(st.hTree, g_app.darkMode ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR);
+    TreeView_SetLineColor(st.hTree, g_app.darkMode ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR);
+    ApplyListViewTheme(st.hList, g_app.darkMode);
 
     SetWindowSubclass(st.hEditPath, PickerEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&st));
     SetWindowSubclass(st.hList, PickerListSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&st));
+    SetWindowSubclass(st.hTree, PickerTreeSubclassProc, 1, 0);
+    for (HWND btn : { st.hBtnGo, st.hBtnUp, st.hBtnOk, st.hBtnCancel }) {
+        SetWindowSubclass(btn, OwnerButtonSubclassProc, 1, 0);
+    }
 
     RECT rc{};
     GetClientRect(st.hDlg, &rc);
@@ -2215,6 +2454,10 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
     }
     RemoveWindowSubclass(st.hEditPath, PickerEditSubclassProc, 1);
     RemoveWindowSubclass(st.hList, PickerListSubclassProc, 1);
+    RemoveWindowSubclass(st.hTree, PickerTreeSubclassProc, 1);
+    for (HWND btn : { st.hBtnGo, st.hBtnUp, st.hBtnOk, st.hBtnCancel }) {
+        RemoveWindowSubclass(btn, OwnerButtonSubclassProc, 1);
+    }
 
     EnableWindow(hOwner, TRUE);
     SetForegroundWindow(hOwner);
@@ -2230,10 +2473,6 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
 // -----------------------------------------------------------------------------
 // Main Window Logic: Filtering, Sorting, Extension Bar, Custom Draw, i18n
 // -----------------------------------------------------------------------------
-bool IsChecked(HWND hBtn) {
-    return SendMessageW(hBtn, BM_GETCHECK, 0, 0) == BST_CHECKED;
-}
-
 const wchar_t* ActionToText(SyncAction act) {
     switch (act) {
     case SyncAction::CopyL2R:     return L"->";
@@ -2347,18 +2586,18 @@ void SortFilteredIndices() {
 }
 
 void ApplyFilters() {
-    const bool showL2R = IsChecked(g_app.hBtnShowL2R);
-    const bool showEq = IsChecked(g_app.hBtnShowEq);
-    const bool showDiff = IsChecked(g_app.hBtnShowDiff);
-    const bool showR2L = IsChecked(g_app.hBtnShowR2L);
-    const bool showDups = IsChecked(g_app.hBtnShowDups);
-    const bool showSingles = IsChecked(g_app.hBtnShowSingles);
-    const bool allExts = IsChecked(g_app.hBtnExtAll);
+    const bool showL2R = g_app.showL2R;
+    const bool showEq = g_app.showEq;
+    const bool showDiff = g_app.showDiff;
+    const bool showR2L = g_app.showR2L;
+    const bool showDups = g_app.showDups;
+    const bool showSingles = g_app.showSingles;
+    const bool allExts = g_app.extAll;
 
     std::set<std::wstring> activeExts;
     if (!allExts) {
         for (const auto& eb : g_app.extButtons) {
-            if (IsChecked(eb.hwnd)) {
+            if (eb.checked) {
                 activeExts.insert(eb.extKey);
             }
         }
@@ -2401,7 +2640,7 @@ void ApplyFilters() {
 }
 
 void RecomputeAsymmetricActions() {
-    const bool asymmetric = IsChecked(g_app.hChkAsymmetric);
+    const bool asymmetric = g_app.optAsymmetric;
     for (auto& item : g_app.allItems) {
         if (!item.manualOverride) {
             item.action = ComputeDefaultAction(item, asymmetric);
@@ -2422,7 +2661,7 @@ int MeasureButtonWidth(const std::wstring& text, int minW) {
     GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
     SelectObject(hdc, oldFont);
     ReleaseDC(g_app.hMain, hdc);
-    return std::max(minW, static_cast<int>(sz.cx) + ScaleDpi(20));
+    return std::max(minW, static_cast<int>(sz.cx) + ScaleDpi(16));
 }
 
 void LayoutControls() {
@@ -2437,9 +2676,9 @@ void LayoutControls() {
     const int gap = ScaleDpi(6);
 
     const int row1Y = pad;
-    const int row1H = ScaleDpi(25);
+    const int row1H = ScaleDpi(24);
     const int browseW = ScaleDpi(34);
-    const int swapW = ScaleDpi(34);
+    const int swapW = ScaleDpi(36);
     const int langW = ScaleDpi(96);
     const int availPathW = std::max(ScaleDpi(180), w - pad * 2 - browseW * 2 - swapW - langW - gap * 5);
     const int editW = availPathW / 2;
@@ -2457,17 +2696,17 @@ void LayoutControls() {
     x += browseW + gap;
     MoveWindow(g_app.hCmbLang, x, row1Y, w - pad - x, ScaleDpi(180), TRUE);
 
-    const int row2Y = row1Y + row1H + ScaleDpi(8);
+    const int row2Y = row1Y + row1H + ScaleDpi(9);
     const int row2H = ScaleDpi(78);
 
-    const int leftColW = ScaleDpi(250);
-    const int rightColW = ScaleDpi(130);
+    const int leftColW = ScaleDpi(252);
+    const int rightColW = ScaleDpi(134);
 
-    MoveWindow(g_app.hBtnCompare, pad, row2Y + ScaleDpi(4), ScaleDpi(220), ScaleDpi(32), TRUE);
-    MoveWindow(g_app.hChkAsymmetric, pad, row2Y + ScaleDpi(40), leftColW, ScaleDpi(36), TRUE);
+    MoveWindow(g_app.hBtnCompare, pad, row2Y + ScaleDpi(5), ScaleDpi(230), ScaleDpi(32), TRUE);
+    MoveWindow(g_app.hChkAsymmetric, pad, row2Y + ScaleDpi(41), leftColW, ScaleDpi(34), TRUE);
 
     const int rightX = w - pad - rightColW;
-    MoveWindow(g_app.hBtnSync, rightX, row2Y + ScaleDpi(4), rightColW, ScaleDpi(32), TRUE);
+    MoveWindow(g_app.hBtnSync, rightX, row2Y + ScaleDpi(5), rightColW, ScaleDpi(32), TRUE);
     MoveWindow(g_app.hBtnClose, rightX, row2Y + ScaleDpi(42), rightColW, ScaleDpi(30), TRUE);
 
     const int grpX = pad + leftColW + ScaleDpi(12);
@@ -2476,10 +2715,10 @@ void LayoutControls() {
 
     const int innerPad = ScaleDpi(10);
     const int btnTop = row2Y + ScaleDpi(20);
-    const int btnH = ScaleDpi(44);
-    const int dupW = std::clamp((grpW - innerPad * 2) / 4, ScaleDpi(80), ScaleDpi(114));
+    const int btnH = ScaleDpi(46);
+    const int dupW = std::clamp((grpW - innerPad * 2) / 4, ScaleDpi(82), ScaleDpi(114));
     const int statusAreaW = std::max(ScaleDpi(180), grpW - innerPad * 3 - dupW);
-    const int sBtnW = std::max(ScaleDpi(44), (statusAreaW - gap * 3) / 4);
+    const int sBtnW = std::max(ScaleDpi(48), (statusAreaW - gap * 3) / 4);
 
     int sx = grpX + innerPad;
     MoveWindow(g_app.hBtnShowL2R, sx, btnTop, sBtnW, btnH, TRUE); sx += sBtnW + gap;
@@ -2488,23 +2727,23 @@ void LayoutControls() {
     MoveWindow(g_app.hBtnShowR2L, sx, btnTop, sBtnW, btnH, TRUE);
 
     const int dupX = grpX + grpW - innerPad - dupW;
-    const int halfH = ScaleDpi(21);
+    const int halfH = ScaleDpi(22);
     MoveWindow(g_app.hBtnShowDups, dupX, btnTop, dupW, halfH, TRUE);
     MoveWindow(g_app.hBtnShowSingles, dupX, btnTop + halfH + ScaleDpi(2), dupW, halfH, TRUE);
 
     const int row3Y = row2Y + row2H + ScaleDpi(8);
-    const int extBtnH = ScaleDpi(24);
-    const int extGapX = ScaleDpi(5);
+    const int extBtnH = ScaleDpi(22);
+    const int extGapX = ScaleDpi(4);
     const int extGapY = ScaleDpi(4);
 
-    const int lblExtW = ScaleDpi(82);
-    MoveWindow(g_app.hLblExt, pad, row3Y + ScaleDpi(3), lblExtW, ScaleDpi(20), TRUE);
+    const int lblExtW = ScaleDpi(78);
+    MoveWindow(g_app.hLblExt, pad, row3Y + ScaleDpi(1), lblExtW, extBtnH, TRUE);
 
     int curX = pad + lblExtW + extGapX;
     int curY = row3Y;
     const int maxX = w - pad;
 
-    const int allBtnW = MeasureButtonWidth(Tr().btnExtAll, ScaleDpi(62));
+    const int allBtnW = MeasureButtonWidth(Tr().btnExtAll, ScaleDpi(54));
     if (curX + allBtnW > maxX) {
         curX = pad;
         curY += extBtnH + extGapY;
@@ -2526,11 +2765,11 @@ void LayoutControls() {
     const int bottomH = ScaleDpi(24);
     const int bottomY = h - pad - bottomH;
     const int progW = ScaleDpi(210);
-    MoveWindow(g_app.hProgress, w - pad - progW, bottomY + ScaleDpi(2), progW, bottomH - ScaleDpi(4), TRUE);
+    MoveWindow(g_app.hProgress, w - pad - progW, bottomY + ScaleDpi(3), progW, bottomH - ScaleDpi(6), TRUE);
     MoveWindow(g_app.hStatusLabel, pad, bottomY, std::max(ScaleDpi(150), w - pad * 3 - progW), bottomH, TRUE);
 
     const int listY = extBarBottom + ScaleDpi(8);
-    const int listH = std::max(ScaleDpi(100), bottomY - ScaleDpi(8) - listY);
+    const int listH = std::max(ScaleDpi(100), bottomY - ScaleDpi(10) - listY);
     const int listW = std::max(ScaleDpi(200), w - pad * 2);
     MoveWindow(g_app.hListView, pad, listY, listW, listH, TRUE);
 
@@ -2571,7 +2810,7 @@ void ApplyLanguageToUi() {
     for (auto& eb : g_app.extButtons) {
         if (eb.extKey.empty()) {
             eb.label = tr.btnNoExt;
-            eb.width = MeasureButtonWidth(eb.label, ScaleDpi(50));
+            eb.width = MeasureButtonWidth(eb.label, ScaleDpi(46));
             SetWindowTextW(eb.hwnd, eb.label.c_str());
         }
     }
@@ -2589,8 +2828,7 @@ void ApplyLanguageToUi() {
     }
 
     LayoutControls();
-    InvalidateRect(g_app.hListView, nullptr, FALSE);
-    InvalidateRect(g_app.hMain, nullptr, TRUE);
+    RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     UpdateStatusLabel();
 }
 
@@ -2602,7 +2840,8 @@ void RebuildExtensionBar(const std::vector<std::wstring>& uniqueExts) {
     }
     g_app.extButtons.clear();
 
-    SendMessageW(g_app.hBtnExtAll, BM_SETCHECK, BST_CHECKED, 0);
+    g_app.extAll = true;
+    InvalidateRect(g_app.hBtnExtAll, nullptr, FALSE);
     const LangStrings& tr = Tr();
 
     for (size_t i = 0; i < uniqueExts.size(); ++i) {
@@ -2610,17 +2849,18 @@ void RebuildExtensionBar(const std::vector<std::wstring>& uniqueExts) {
         eb.extKey = uniqueExts[i];
         eb.label = eb.extKey.empty() ? tr.btnNoExt : eb.extKey;
         eb.id = IDC_EXT_BASE + static_cast<int>(i);
-        eb.width = MeasureButtonWidth(eb.label, ScaleDpi(50));
+        eb.width = MeasureButtonWidth(eb.label, ScaleDpi(44));
+        eb.checked = false;
 
         eb.hwnd = CreateWindowExW(
             0, L"BUTTON", eb.label.c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
-            0, 0, eb.width, ScaleDpi(24),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, eb.width, ScaleDpi(22),
             g_app.hMain,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(eb.id)),
             g_app.hInst, nullptr);
         SendMessageW(eb.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
-        ApplyUxTheme(eb.hwnd, g_app.darkMode ? L"DarkMode_Explorer" : nullptr, nullptr);
+        SetWindowSubclass(eb.hwnd, OwnerButtonSubclassProc, 1, 0);
         g_app.extButtons.push_back(std::move(eb));
     }
 
@@ -2631,7 +2871,7 @@ void RebuildExtensionBar(const std::vector<std::wstring>& uniqueExts) {
 void CycleRowAction(int rowIdx) {
     if (rowIdx < 0 || static_cast<size_t>(rowIdx) >= g_app.filteredIndices.size()) return;
     CompareItem& item = g_app.allItems[g_app.filteredIndices[static_cast<size_t>(rowIdx)]];
-    const bool asymmetric = IsChecked(g_app.hChkAsymmetric);
+    const bool asymmetric = g_app.optAsymmetric;
 
     item.manualOverride = true;
     if (item.hasLeft && item.hasRight) {
@@ -2677,6 +2917,7 @@ void SetUiBusy(bool busy, bool syncing) {
 
     SetWindowTextW(g_app.hBtnClose, syncing ? Tr().btnCancel : Tr().btnClose);
     EnableWindow(g_app.hBtnClose, (busy && !syncing) ? FALSE : TRUE);
+    InvalidateRect(g_app.hBtnClose, nullptr, FALSE);
 }
 
 // -----------------------------------------------------------------------------
@@ -2707,7 +2948,7 @@ void StartCompare() {
 
     g_app.currentLeftDir = leftDir;
     g_app.currentRightDir = rightDir;
-    const bool asymmetric = IsChecked(g_app.hChkAsymmetric);
+    const bool asymmetric = g_app.optAsymmetric;
     const Lang activeLang = g_app.lang;
 
     if (g_app.workerThread.joinable()) {
@@ -2950,58 +3191,245 @@ void StartSynchronize() {
 }
 
 // -----------------------------------------------------------------------------
-// Custom Draw Helpers (Colored Arrows, ListView Dark Rows, Owner-Draw ComboBox)
+// Custom Draw Helpers (Fluent Owner-Draw Buttons, ListView Rows, ComboBox)
 // -----------------------------------------------------------------------------
-void DrawColoredArrowGlyph(HDC hdc, const RECT& rc, int ctrlId) {
-    const int cy = (rc.top + rc.bottom) / 2;
-    const int x0 = rc.left + ScaleDpi(8);
-    const int x1 = x0 + ScaleDpi(14);
+void DrawColoredArrowGlyphCentered(HDC hdc, int cx, int cy, int ctrlId, bool enabled) {
+    COLORREF col = RGB(128, 128, 128);
+    if (ctrlId == IDC_BTN_SHOW_L2R) {
+        col = g_app.darkMode ? RGB(82, 214, 108) : RGB(16, 137, 62);
+    } else if (ctrlId == IDC_BTN_SHOW_R2L) {
+        col = g_app.darkMode ? RGB(92, 172, 255) : RGB(0, 102, 204);
+    } else if (ctrlId == IDC_BTN_SHOW_EQ) {
+        col = g_app.darkMode ? RGB(200, 202, 210) : RGB(82, 86, 96);
+    } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
+        col = g_app.darkMode ? RGB(255, 102, 102) : RGB(204, 32, 32);
+    }
+    if (!enabled) {
+        col = g_app.darkMode ? RGB(100, 100, 108) : RGB(160, 160, 168);
+    }
+
+    const int halfSpan = ScaleDpi(8);
+    const int x0 = cx - halfSpan;
+    const int x1 = cx + halfSpan;
+    HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
 
     if (ctrlId == IDC_BTN_SHOW_L2R) {
-        const COLORREF col = g_app.darkMode ? RGB(80, 210, 100) : RGB(0, 140, 0);
-        HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0, cy, nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy);
-        MoveToEx(hdc, x1 - ScaleDpi(6), cy - ScaleDpi(4), nullptr);
         LineTo(hdc, x1 - ScaleDpi(1), cy);
-        LineTo(hdc, x1 - ScaleDpi(6), cy + ScaleDpi(4));
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
+        MoveToEx(hdc, x1 - ScaleDpi(5), cy - ScaleDpi(4), nullptr);
+        LineTo(hdc, x1, cy);
+        LineTo(hdc, x1 - ScaleDpi(5), cy + ScaleDpi(4));
     } else if (ctrlId == IDC_BTN_SHOW_R2L) {
-        const COLORREF col = g_app.darkMode ? RGB(90, 165, 255) : RGB(0, 85, 205);
-        HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x1, cy, nullptr);
-        LineTo(hdc, x0 + ScaleDpi(2), cy);
-        MoveToEx(hdc, x0 + ScaleDpi(6), cy - ScaleDpi(4), nullptr);
         LineTo(hdc, x0 + ScaleDpi(1), cy);
-        LineTo(hdc, x0 + ScaleDpi(6), cy + ScaleDpi(4));
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
+        MoveToEx(hdc, x0 + ScaleDpi(5), cy - ScaleDpi(4), nullptr);
+        LineTo(hdc, x0, cy);
+        LineTo(hdc, x0 + ScaleDpi(5), cy + ScaleDpi(4));
     } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        const COLORREF col = g_app.darkMode ? RGB(195, 195, 195) : RGB(60, 60, 60);
-        HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
         LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(3));
         MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(3), nullptr);
         LineTo(hdc, x1 - ScaleDpi(2), cy + ScaleDpi(3));
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
     } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
-        const COLORREF col = g_app.darkMode ? RGB(255, 95, 95) : RGB(205, 0, 0);
-        HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
         LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(3));
         MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(3), nullptr);
         LineTo(hdc, x1 - ScaleDpi(2), cy + ScaleDpi(3));
         MoveToEx(hdc, x0 + ScaleDpi(4), cy + ScaleDpi(6), nullptr);
         LineTo(hdc, x1 - ScaleDpi(4), cy - ScaleDpi(6));
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
     }
+
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+}
+
+void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
+    if (!dis || dis->CtlType != ODT_BUTTON) return;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    const int id = static_cast<int>(dis->CtlID);
+    const bool dark = g_app.darkMode;
+    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    const bool focused = (dis->itemState & ODS_FOCUS) != 0 && (dis->itemState & ODS_NOFOCUSRECT) == 0;
+    const bool hovered = !disabled && (GetPropW(dis->hwndItem, L"TD_HOV") != nullptr);
+
+    const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
+
+    // Special case: Owner-drawn modern Asymmetric checkbox
+    if (id == IDC_CHK_ASYMMETRIC) {
+        HBRUSH brParent = CreateSolidBrush(parentBg);
+        FillRect(hdc, &rc, brParent);
+        DeleteObject(brParent);
+
+        const int boxSize = ScaleDpi(15);
+        const int boxTop = rc.top + ((rc.bottom - rc.top) - boxSize) / 2;
+        RECT boxRc{ rc.left + ScaleDpi(2), boxTop, rc.left + ScaleDpi(2) + boxSize, boxTop + boxSize };
+
+        const COLORREF boxFill = g_app.optAsymmetric
+            ? ACCENT_BLUE
+            : (dark ? (hovered ? DARK_BTN_HOVER : DARK_EDIT_COLOR) : (hovered ? LIGHT_BTN_HOVER : LIGHT_SURFACE_COLOR));
+        const COLORREF boxBorder = g_app.optAsymmetric
+            ? ACCENT_BLUE
+            : (dark ? (hovered ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR) : (hovered ? LIGHT_FOCUS_BORDER : LIGHT_BORDER_COLOR));
+
+        HBRUSH brBox = CreateSolidBrush(boxFill);
+        HPEN penBox = CreatePen(PS_SOLID, 1, boxBorder);
+        HGDIOBJ oldBr = SelectObject(hdc, brBox);
+        HGDIOBJ oldPen = SelectObject(hdc, penBox);
+        RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, ScaleDpi(4), ScaleDpi(4));
+        SelectObject(hdc, oldBr);
+        SelectObject(hdc, oldPen);
+        DeleteObject(brBox);
+        DeleteObject(penBox);
+
+        if (g_app.optAsymmetric) {
+            HPEN penChk = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), RGB(255, 255, 255));
+            HGDIOBJ oldChk = SelectObject(hdc, penChk);
+            MoveToEx(hdc, boxRc.left + ScaleDpi(3), boxRc.top + ScaleDpi(8), nullptr);
+            LineTo(hdc, boxRc.left + ScaleDpi(6), boxRc.top + ScaleDpi(11));
+            LineTo(hdc, boxRc.left + ScaleDpi(12), boxRc.top + ScaleDpi(4));
+            SelectObject(hdc, oldChk);
+            DeleteObject(penChk);
+        }
+
+        RECT txtRc = rc;
+        txtRc.left = boxRc.right + ScaleDpi(7);
+        txtRc.right -= ScaleDpi(2);
+        const std::wstring text = GetWindowTextStr(dis->hwndItem);
+        HGDIOBJ oldFont = SelectObject(hdc, g_app.hFont);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, disabled ? (dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT) : (dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR));
+        RECT calcRc = txtRc;
+        DrawTextW(hdc, text.c_str(), -1, &calcRc, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+        const int textH = calcRc.bottom - calcRc.top;
+        txtRc.top = rc.top + std::max(0, static_cast<int>((rc.bottom - rc.top) - textH) / 2);
+        txtRc.bottom = txtRc.top + textH;
+        DrawTextW(hdc, text.c_str(), -1, &txtRc, DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+        SelectObject(hdc, oldFont);
+
+        if (focused) {
+            DrawFocusRect(hdc, &rc);
+        }
+        return;
+    }
+
+    // Determine toggle/accent state
+    bool isToggle = false;
+    bool isChecked = false;
+    if (id == IDC_BTN_SHOW_L2R) { isToggle = true; isChecked = g_app.showL2R; }
+    else if (id == IDC_BTN_SHOW_EQ) { isToggle = true; isChecked = g_app.showEq; }
+    else if (id == IDC_BTN_SHOW_DIFF) { isToggle = true; isChecked = g_app.showDiff; }
+    else if (id == IDC_BTN_SHOW_R2L) { isToggle = true; isChecked = g_app.showR2L; }
+    else if (id == IDC_BTN_SHOW_DUPS) { isToggle = true; isChecked = g_app.showDups; }
+    else if (id == IDC_BTN_SHOW_SINGLES) { isToggle = true; isChecked = g_app.showSingles; }
+    else if (id == IDC_BTN_EXT_ALL) { isToggle = true; isChecked = g_app.extAll; }
+    else if (id >= IDC_EXT_BASE && id < IDC_EXT_BASE + static_cast<int>(g_app.extButtons.size())) {
+        isToggle = true;
+        isChecked = g_app.extButtons[static_cast<size_t>(id - IDC_EXT_BASE)].checked;
+    }
+
+    const bool isShowGroupChild = (id == IDC_BTN_SHOW_L2R || id == IDC_BTN_SHOW_EQ || id == IDC_BTN_SHOW_DIFF ||
+                                   id == IDC_BTN_SHOW_R2L || id == IDC_BTN_SHOW_DUPS || id == IDC_BTN_SHOW_SINGLES);
+    const COLORREF outerBg = isShowGroupChild ? (dark ? DARK_SURFACE_COLOR : RGB(249, 250, 252)) : parentBg;
+
+    COLORREF bgCol = dark ? DARK_BTN_COLOR : LIGHT_BTN_COLOR;
+    COLORREF borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+    COLORREF textCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+    bool useBold = false;
+
+    if (id == IDC_BTN_COMPARE || id == IDC_PK_BTN_OK) {
+        if (!disabled) {
+            bgCol = pressed ? RGB(0, 98, 178) : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
+            borderCol = bgCol;
+            textCol = RGB(255, 255, 255);
+            useBold = true;
+        } else {
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 230, 235);
+            borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+            textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
+        }
+    } else if (id == IDC_BTN_SYNC) {
+        if (!disabled) {
+            bgCol = pressed ? RGB(12, 102, 12) : (hovered ? ACCENT_GREEN_HOVER : ACCENT_GREEN);
+            borderCol = bgCol;
+            textCol = RGB(255, 255, 255);
+            useBold = true;
+        } else {
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 230, 235);
+            borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+            textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
+        }
+    } else if (id == IDC_BTN_CLOSE && g_app.isSyncing.load()) {
+        bgCol = pressed ? RGB(164, 34, 22) : (hovered ? ACCENT_RED_HOVER : ACCENT_RED);
+        borderCol = bgCol;
+        textCol = RGB(255, 255, 255);
+        useBold = true;
+    } else if (isToggle) {
+        if (isChecked) {
+            bgCol = dark
+                ? (hovered ? RGB(36, 70, 106) : DARK_BTN_ACTIVE)
+                : (hovered ? RGB(214, 234, 252) : LIGHT_BTN_ACTIVE);
+            borderCol = dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER;
+            textCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+            useBold = true;
+        } else {
+            bgCol = dark
+                ? (hovered ? DARK_BTN_HOVER : DARK_SURFACE_COLOR)
+                : (hovered ? LIGHT_BTN_HOVER : LIGHT_SURFACE_COLOR);
+            borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+            textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
+        }
+        if (disabled) {
+            textCol = dark ? RGB(95, 95, 102) : RGB(170, 172, 180);
+        }
+    } else {
+        if (disabled) {
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
+        } else if (pressed) {
+            bgCol = dark ? RGB(42, 42, 47) : RGB(226, 229, 236);
+        } else if (hovered) {
+            bgCol = dark ? DARK_BTN_HOVER : LIGHT_BTN_HOVER;
+            borderCol = dark ? RGB(94, 94, 106) : RGB(168, 174, 188);
+        }
+    }
+
+    HBRUSH brOuter = CreateSolidBrush(outerBg);
+    FillRect(hdc, &rc, brOuter);
+    DeleteObject(brOuter);
+
+    HBRUSH brBtn = CreateSolidBrush(bgCol);
+    HPEN penBorder = CreatePen(PS_SOLID, 1, focused ? (dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER) : borderCol);
+    HGDIOBJ oldBr = SelectObject(hdc, brBtn);
+    HGDIOBJ oldPen = SelectObject(hdc, penBorder);
+    const int radius = ScaleDpi(5);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, oldBr);
+    SelectObject(hdc, oldPen);
+    DeleteObject(brBtn);
+    DeleteObject(penBorder);
+
+    const std::wstring text = GetWindowTextStr(dis->hwndItem);
+    HGDIOBJ oldFont = SelectObject(hdc, (useBold && g_app.hFontBold) ? g_app.hFontBold : g_app.hFont);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, textCol);
+
+    if (id == IDC_BTN_SHOW_L2R || id == IDC_BTN_SHOW_EQ || id == IDC_BTN_SHOW_DIFF || id == IDC_BTN_SHOW_R2L) {
+        const int cx = (rc.left + rc.right) / 2;
+        const int iconCy = rc.top + ScaleDpi(13);
+        DrawColoredArrowGlyphCentered(hdc, cx, iconCy, id, !disabled);
+
+        RECT lblRc{ rc.left + ScaleDpi(3), rc.top + ScaleDpi(21), rc.right - ScaleDpi(3), rc.bottom - ScaleDpi(4) };
+        DrawTextW(hdc, text.c_str(), -1, &lblRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    } else {
+        RECT txtRc = rc;
+        InflateRect(&txtRc, -ScaleDpi(4), -ScaleDpi(1));
+        DrawTextW(hdc, text.c_str(), -1, &txtRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+
+    SelectObject(hdc, oldFont);
 }
 
 LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
@@ -3018,29 +3446,27 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
             return CDRF_DODEFAULT;
         }
         const CompareItem& item = g_app.allItems[g_app.filteredIndices[row]];
-        const bool isSelected = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+        const bool isSelected = (ListView_GetItemState(cd->nmcd.hdr.hwndFrom, static_cast<int>(row), LVIS_SELECTED) & LVIS_SELECTED) != 0;
         const bool dark = g_app.darkMode;
 
         if (isSelected) {
-            if (dark) {
-                cd->clrTextBk = DARK_SEL_COLOR;
-                cd->clrText = DARK_TEXT_COLOR;
-            }
-            return CDRF_DODEFAULT;
+            cd->clrTextBk = dark ? DARK_SEL_COLOR : LIGHT_SEL_COLOR;
+            cd->clrText = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+            return CDRF_NEWFONT;
         }
 
-        if (dark) {
-            cd->clrTextBk = ((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR;
-        }
+        cd->clrTextBk = dark
+            ? (((row % 2) == 0) ? DARK_BG_COLOR : DARK_ROW_ALT_COLOR)
+            : (((row % 2) == 0) ? LIGHT_SURFACE_COLOR : LIGHT_ROW_ALT_COLOR);
 
-        COLORREF textCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT);
+        COLORREF textCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
         switch (item.action) {
-        case SyncAction::CopyL2R:     textCol = dark ? RGB(80, 210, 100)  : RGB(0, 128, 0);   break;
-        case SyncAction::CopyR2L:     textCol = dark ? RGB(90, 165, 255)  : RGB(0, 80, 200);  break;
-        case SyncAction::Conflict:    textCol = dark ? RGB(255, 95, 95)   : RGB(205, 0, 0);   break;
-        case SyncAction::DeleteRight: textCol = dark ? RGB(255, 70, 70)   : RGB(150, 0, 0);   break;
-        case SyncAction::Equal:       textCol = dark ? RGB(170, 170, 170) : RGB(95, 95, 95);  break;
-        case SyncAction::Ignore:      textCol = dark ? RGB(125, 125, 125) : RGB(145, 145, 145); break;
+        case SyncAction::CopyL2R:     textCol = dark ? RGB(82, 214, 108)  : RGB(14, 128, 52);  break;
+        case SyncAction::CopyR2L:     textCol = dark ? RGB(92, 172, 255)  : RGB(0, 90, 196);   break;
+        case SyncAction::Conflict:    textCol = dark ? RGB(255, 102, 102) : RGB(196, 30, 30);  break;
+        case SyncAction::DeleteRight: textCol = dark ? RGB(255, 82, 82)   : RGB(160, 16, 16);  break;
+        case SyncAction::Equal:       textCol = dark ? RGB(170, 174, 182) : RGB(96, 100, 108); break;
+        case SyncAction::Ignore:      textCol = dark ? RGB(122, 125, 134) : RGB(142, 146, 156); break;
         }
 
         if (cd->iSubItem == 3) {
@@ -3056,8 +3482,8 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
             cd->clrText = textCol;
         } else {
             cd->clrText = (item.action == SyncAction::Ignore)
-                ? (dark ? RGB(125, 125, 125) : RGB(145, 145, 145))
-                : (dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT));
+                ? (dark ? RGB(122, 125, 134) : RGB(142, 146, 156))
+                : (dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR);
         }
         return CDRF_DODEFAULT;
     }
@@ -3071,11 +3497,11 @@ void DrawOwnerLangComboItem(const DRAWITEMSTRUCT* dis) {
     const bool selected = (dis->itemState & ODS_SELECTED) != 0;
     const bool isFace = (dis->itemState & ODS_COMBOBOXEDIT) != 0;
 
-    COLORREF bgCol = dark ? DARK_EDIT_COLOR : GetSysColor(COLOR_WINDOW);
-    COLORREF txtCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_WINDOWTEXT);
+    COLORREF bgCol = dark ? DARK_EDIT_COLOR : LIGHT_EDIT_COLOR;
+    COLORREF txtCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
     if (selected && !isFace) {
-        bgCol = dark ? DARK_SEL_COLOR : GetSysColor(COLOR_HIGHLIGHT);
-        txtCol = dark ? DARK_TEXT_COLOR : GetSysColor(COLOR_HIGHLIGHTTEXT);
+        bgCol = dark ? DARK_SEL_COLOR : LIGHT_SEL_COLOR;
+        txtCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
     }
 
     HBRUSH brBg = CreateSolidBrush(bgCol);
@@ -3083,11 +3509,10 @@ void DrawOwnerLangComboItem(const DRAWITEMSTRUCT* dis) {
     DeleteObject(brBg);
 
     if (isFace) {
-        HBRUSH brBorder = CreateSolidBrush(dark ? DARK_BORDER_COLOR : GetSysColor(COLOR_3DSHADOW));
+        HBRUSH brBorder = CreateSolidBrush(dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR);
         FrameRect(dis->hDC, &dis->rcItem, brBorder);
         DeleteObject(brBorder);
 
-        // Draw crisp dropdown chevron on right side
         const int cx = dis->rcItem.right - ScaleDpi(12);
         const int cy = (dis->rcItem.top + dis->rcItem.bottom) / 2;
         HPEN pen = CreatePen(PS_SOLID, std::max(1, ScaleDpi(1)), txtCol);
@@ -3158,7 +3583,7 @@ LRESULT CALLBACK PathEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
     }
     if (uMsg == WM_NCPAINT) {
         const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
-        PaintDarkControlBorder(hwnd);
+        PaintControlBorder(hwnd);
         return r;
     }
     if (uMsg == WM_SETFOCUS || uMsg == WM_KILLFOCUS) {
@@ -3220,6 +3645,17 @@ LRESULT CALLBACK PathEditSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
 
 LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
     (void)uIdSubclass;
+    if (uMsg == WM_NCPAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        PaintControlBorder(hwnd);
+        return r;
+    }
+    if (uMsg == WM_NOTIFY) {
+        const auto* nm = reinterpret_cast<const NMHDR*>(lParam);
+        if (nm->hwndFrom == ListView_GetHeader(hwnd) && nm->code == NM_CUSTOMDRAW) {
+            return HandleHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam), g_app.sortCol, g_app.sortAsc);
+        }
+    }
     if (uMsg == WM_KEYDOWN) {
         if (wParam == VK_SPACE) {
             if (!g_app.isScanning.load() && !g_app.isSyncing.load()) {
@@ -3245,20 +3681,20 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
 void CreateMainControls(HWND hwnd) {
     const LangStrings& tr = Tr();
 
-    g_app.hEditLeft = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+    g_app.hEditLeft = CreateWindowExW(0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
         0, 0, 100, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_LEFT)), g_app.hInst, nullptr);
     g_app.hBtnBrowseLeft = CreateWindowExW(0, L"BUTTON", L"...",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 32, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_BROWSE_LEFT)), g_app.hInst, nullptr);
-    g_app.hBtnSwap = CreateWindowExW(0, L"BUTTON", L"<->",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        0, 0, 32, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SWAP)), g_app.hInst, nullptr);
-    g_app.hEditRight = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+    g_app.hBtnSwap = CreateWindowExW(0, L"BUTTON", L"\u21C4",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 36, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SWAP)), g_app.hInst, nullptr);
+    g_app.hEditRight = CreateWindowExW(0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
         0, 0, 100, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_RIGHT)), g_app.hInst, nullptr);
     g_app.hBtnBrowseRight = CreateWindowExW(0, L"BUTTON", L"...",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 32, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_BROWSE_RIGHT)), g_app.hInst, nullptr);
     g_app.hCmbLang = CreateWindowExW(0, WC_COMBOBOXW, L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
@@ -3270,55 +3706,55 @@ void CreateMainControls(HWND hwnd) {
     SendMessageW(g_app.hCmbLang, CB_SETCURSEL, static_cast<WPARAM>(g_app.lang), 0);
 
     g_app.hBtnCompare = CreateWindowExW(0, L"BUTTON", tr.btnCompare,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 140, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_COMPARE)), g_app.hInst, nullptr);
     g_app.hChkAsymmetric = CreateWindowExW(0, L"BUTTON", tr.chkAsymmetric,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 240, 34, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CHK_ASYMMETRIC)), g_app.hInst, nullptr);
 
-    g_app.hGrpShow = CreateWindowExW(0, L"BUTTON", tr.grpShow,
-        WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+    g_app.hGrpShow = CreateWindowExW(0, L"STATIC", tr.grpShow,
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
         0, 0, 300, 70, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GRP_SHOW)), g_app.hInst, nullptr);
 
     g_app.hBtnShowL2R = CreateWindowExW(0, L"BUTTON", tr.showL2R,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 60, 40, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_L2R)), g_app.hInst, nullptr);
     g_app.hBtnShowEq = CreateWindowExW(0, L"BUTTON", tr.showEq,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 60, 40, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_EQ)), g_app.hInst, nullptr);
     g_app.hBtnShowDiff = CreateWindowExW(0, L"BUTTON", tr.showDiff,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 60, 40, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DIFF)), g_app.hInst, nullptr);
     g_app.hBtnShowR2L = CreateWindowExW(0, L"BUTTON", tr.showR2L,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 60, 40, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_R2L)), g_app.hInst, nullptr);
 
     g_app.hBtnShowDups = CreateWindowExW(0, L"BUTTON", tr.showDups,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 80, 20, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DUPS)), g_app.hInst, nullptr);
     g_app.hBtnShowSingles = CreateWindowExW(0, L"BUTTON", tr.showSingles,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 80, 20, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_SINGLES)), g_app.hInst, nullptr);
 
     g_app.hBtnSync = CreateWindowExW(0, L"BUTTON", tr.btnSync,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 120, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SYNC)), g_app.hInst, nullptr);
     g_app.hBtnClose = CreateWindowExW(0, L"BUTTON", tr.btnClose,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, 120, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), g_app.hInst, nullptr);
 
     g_app.hLblExt = CreateWindowExW(0, L"STATIC", tr.lblExtensions,
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-        0, 0, 82, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LBL_EXT)), g_app.hInst, nullptr);
+        0, 0, 78, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LBL_EXT)), g_app.hInst, nullptr);
     g_app.hBtnExtAll = CreateWindowExW(0, L"BUTTON", tr.btnExtAll,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
-        0, 0, 62, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_EXT_ALL)), g_app.hInst, nullptr);
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 56, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_EXT_ALL)), g_app.hInst, nullptr);
 
-    g_app.hListView = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
+    g_app.hListView = CreateWindowExW(0, WC_LISTVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
         0, 0, 400, 300, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LISTVIEW)), g_app.hInst, nullptr);
     ListView_SetExtendedListViewStyle(g_app.hListView,
-        LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
     struct ColDef { const wchar_t* title; int fmt; int width; };
     const ColDef cols[] = {
@@ -3341,12 +3777,11 @@ void CreateMainControls(HWND hwnd) {
 
     g_app.hProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
         WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-        0, 0, 200, 20, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PROGRESS)), g_app.hInst, nullptr);
+        0, 0, 200, 18, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PROGRESS)), g_app.hInst, nullptr);
     g_app.hStatusLabel = CreateWindowExW(0, L"STATIC", L"",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
         0, 0, 400, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS_LABEL)), g_app.hInst, nullptr);
 
-    // Floating Autocomplete ListBox popup (shared across main edits and picker edit)
     g_app.hAcPopup = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         L"LISTBOX",
@@ -3367,13 +3802,10 @@ void CreateMainControls(HWND hwnd) {
         SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
     }
 
-    SendMessageW(g_app.hBtnShowL2R, BM_SETCHECK, BST_CHECKED, 0);
-    SendMessageW(g_app.hBtnShowEq, BM_SETCHECK, BST_UNCHECKED, 0);
-    SendMessageW(g_app.hBtnShowDiff, BM_SETCHECK, BST_CHECKED, 0);
-    SendMessageW(g_app.hBtnShowR2L, BM_SETCHECK, BST_CHECKED, 0);
-    SendMessageW(g_app.hBtnShowDups, BM_SETCHECK, BST_CHECKED, 0);
-    SendMessageW(g_app.hBtnShowSingles, BM_SETCHECK, BST_CHECKED, 0);
-    SendMessageW(g_app.hBtnExtAll, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(g_app.hEditLeft, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(ScaleDpi(6), ScaleDpi(6)));
+    SendMessageW(g_app.hEditRight, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(ScaleDpi(6), ScaleDpi(6)));
+
+    SetWindowPos(g_app.hGrpShow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
     DragAcceptFiles(hwnd, TRUE);
     DragAcceptFiles(g_app.hEditLeft, TRUE);
@@ -3383,6 +3815,16 @@ void CreateMainControls(HWND hwnd) {
     SetWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hListView, ListViewSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1, 0);
+    SetWindowSubclass(g_app.hGrpShow, GroupBoxSubclassProc, 1, 0);
+    SetWindowSubclass(g_app.hProgress, ProgressSubclassProc, 1, 0);
+    for (HWND btn : {
+        g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
+        g_app.hBtnCompare, g_app.hChkAsymmetric,
+        g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
+        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
+    }) {
+        SetWindowSubclass(btn, OwnerButtonSubclassProc, 1, 0);
+    }
 
     UpdateStatusLabel();
 }
@@ -3392,35 +3834,15 @@ void ApplyMainTheme() {
     SetClassLongPtrW(
         g_app.hMain,
         GCLP_HBRBACKGROUND,
-        dark ? reinterpret_cast<LONG_PTR>(g_app.hBrushDarkBg) : static_cast<LONG_PTR>(COLOR_3DFACE + 1));
+        reinterpret_cast<LONG_PTR>(dark ? g_app.hBrushDarkBg : g_app.hBrushLightBg));
     ApplyDwmDarkTitleBar(g_app.hMain, dark);
 
-    SetControlFlatBorder(g_app.hEditLeft, dark);
-    SetControlFlatBorder(g_app.hEditRight, dark);
+    SetControlFlatBorder(g_app.hEditLeft);
+    SetControlFlatBorder(g_app.hEditRight);
 
-    const wchar_t* btnTheme = dark ? L"DarkMode_Explorer" : nullptr;
     const wchar_t* editTheme = dark ? L"DarkMode_CFD" : nullptr;
     ApplyUxTheme(g_app.hCmbLang, editTheme, nullptr);
-    ApplyUxTheme(g_app.hAcPopup, btnTheme, nullptr);
-
-    for (HWND btn : {
-        g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
-        g_app.hBtnCompare, g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
-        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
-    }) {
-        ApplyUxTheme(btn, btnTheme, nullptr);
-    }
-    for (const auto& eb : g_app.extButtons) {
-        ApplyUxTheme(eb.hwnd, btnTheme, nullptr);
-    }
-
-    if (dark) {
-        ApplyUxTheme(g_app.hChkAsymmetric, L"", L"");
-        ApplyUxTheme(g_app.hGrpShow, L"", L"");
-    } else {
-        ApplyUxTheme(g_app.hChkAsymmetric, nullptr, nullptr);
-        ApplyUxTheme(g_app.hGrpShow, nullptr, nullptr);
-    }
+    ApplyUxTheme(g_app.hAcPopup, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 
     ApplyListViewTheme(g_app.hListView, dark);
     RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -3464,7 +3886,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     case WM_MEASUREITEM: {
         auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
         if (mis && mis->CtlID == IDC_CMB_LANG) {
-            mis->itemHeight = static_cast<UINT>(ScaleDpi(21));
+            mis->itemHeight = static_cast<UINT>(ScaleDpi(20));
             return TRUE;
         }
         break;
@@ -3472,9 +3894,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_DRAWITEM: {
         const auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
-        if (dis && dis->CtlID == IDC_CMB_LANG) {
-            DrawOwnerLangComboItem(dis);
-            return TRUE;
+        if (dis) {
+            if (dis->CtlID == IDC_CMB_LANG) {
+                DrawOwnerLangComboItem(dis);
+                return TRUE;
+            }
+            if (dis->CtlType == ODT_BUTTON) {
+                DrawOwnerButton(dis);
+                return TRUE;
+            }
         }
         break;
     }
@@ -3489,19 +3917,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             return reinterpret_cast<LRESULT>(g_app.hBrushDarkBg);
         }
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
-        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
+        SetBkColor(hdc, LIGHT_BG_COLOR);
+        SetTextColor(hdc, LIGHT_TEXT_COLOR);
+        return reinterpret_cast<LRESULT>(g_app.hBrushLightBg);
     }
 
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
         if (g_app.darkMode) {
-            HDC hdc = reinterpret_cast<HDC>(wParam);
             SetBkColor(hdc, DARK_EDIT_COLOR);
             SetTextColor(hdc, DARK_TEXT_COLOR);
             return reinterpret_cast<LRESULT>(g_app.hBrushDarkEdit);
         }
-        break;
+        SetBkColor(hdc, LIGHT_EDIT_COLOR);
+        SetTextColor(hdc, LIGHT_TEXT_COLOR);
+        return reinterpret_cast<LRESULT>(g_app.hBrushLightEdit);
     }
 
     case WM_DROPFILES: {
@@ -3534,14 +3965,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         }
 
         if (id >= IDC_EXT_BASE && id < IDC_EXT_BASE + static_cast<int>(g_app.extButtons.size())) {
+            ExtButton& clicked = g_app.extButtons[static_cast<size_t>(id - IDC_EXT_BASE)];
+            clicked.checked = !clicked.checked;
+            InvalidateRect(clicked.hwnd, nullptr, FALSE);
+
             bool anyExtChecked = false;
             for (const auto& eb : g_app.extButtons) {
-                if (IsChecked(eb.hwnd)) {
+                if (eb.checked) {
                     anyExtChecked = true;
                     break;
                 }
             }
-            SendMessageW(g_app.hBtnExtAll, BM_SETCHECK, anyExtChecked ? BST_UNCHECKED : BST_CHECKED, 0);
+            g_app.extAll = !anyExtChecked;
+            InvalidateRect(g_app.hBtnExtAll, nullptr, FALSE);
             ApplyFilters();
             return 0;
         }
@@ -3578,33 +4014,62 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             StartCompare();
             return 0;
         case IDC_CHK_ASYMMETRIC:
+            g_app.optAsymmetric = !g_app.optAsymmetric;
+            InvalidateRect(g_app.hChkAsymmetric, nullptr, FALSE);
             RecomputeAsymmetricActions();
             return 0;
         case IDC_BTN_SHOW_L2R:
+            g_app.showL2R = !g_app.showL2R;
+            InvalidateRect(g_app.hBtnShowL2R, nullptr, FALSE);
+            ApplyFilters();
+            return 0;
         case IDC_BTN_SHOW_EQ:
+            g_app.showEq = !g_app.showEq;
+            InvalidateRect(g_app.hBtnShowEq, nullptr, FALSE);
+            ApplyFilters();
+            return 0;
         case IDC_BTN_SHOW_DIFF:
+            g_app.showDiff = !g_app.showDiff;
+            InvalidateRect(g_app.hBtnShowDiff, nullptr, FALSE);
+            ApplyFilters();
+            return 0;
         case IDC_BTN_SHOW_R2L:
+            g_app.showR2L = !g_app.showR2L;
+            InvalidateRect(g_app.hBtnShowR2L, nullptr, FALSE);
+            ApplyFilters();
+            return 0;
         case IDC_BTN_SHOW_DUPS:
+            g_app.showDups = !g_app.showDups;
+            InvalidateRect(g_app.hBtnShowDups, nullptr, FALSE);
+            ApplyFilters();
+            return 0;
         case IDC_BTN_SHOW_SINGLES:
+            g_app.showSingles = !g_app.showSingles;
+            InvalidateRect(g_app.hBtnShowSingles, nullptr, FALSE);
             ApplyFilters();
             return 0;
         case IDC_BTN_EXT_ALL: {
-            if (IsChecked(g_app.hBtnExtAll)) {
-                for (const auto& eb : g_app.extButtons) {
-                    SendMessageW(eb.hwnd, BM_SETCHECK, BST_UNCHECKED, 0);
+            g_app.extAll = !g_app.extAll;
+            if (g_app.extAll) {
+                for (auto& eb : g_app.extButtons) {
+                    if (eb.checked) {
+                        eb.checked = false;
+                        InvalidateRect(eb.hwnd, nullptr, FALSE);
+                    }
                 }
             } else {
                 bool anyChecked = false;
                 for (const auto& eb : g_app.extButtons) {
-                    if (IsChecked(eb.hwnd)) {
+                    if (eb.checked) {
                         anyChecked = true;
                         break;
                     }
                 }
                 if (!anyChecked) {
-                    SendMessageW(g_app.hBtnExtAll, BM_SETCHECK, BST_CHECKED, 0);
+                    g_app.extAll = true;
                 }
             }
+            InvalidateRect(g_app.hBtnExtAll, nullptr, FALSE);
             ApplyFilters();
             return 0;
         }
@@ -3616,6 +4081,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 g_app.cancelSync.store(true);
                 EnableWindow(g_app.hBtnClose, FALSE);
                 SetWindowTextW(g_app.hStatusLabel, Tr().statusCancelling);
+                InvalidateRect(g_app.hBtnClose, nullptr, FALSE);
             } else {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
@@ -3670,22 +4136,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 }
                 SortFilteredIndices();
                 InvalidateRect(g_app.hListView, nullptr, FALSE);
+                InvalidateRect(ListView_GetHeader(g_app.hListView), nullptr, FALSE);
                 return 0;
             }
-            }
-        } else if (nm->hwndFrom == ListView_GetHeader(g_app.hListView) && nm->code == NM_CUSTOMDRAW) {
-            return HandleDarkHeaderCustomDraw(nm->hwndFrom, reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
-        } else if (nm->code == NM_CUSTOMDRAW &&
-                   (nm->idFrom == IDC_BTN_SHOW_L2R || nm->idFrom == IDC_BTN_SHOW_EQ ||
-                    nm->idFrom == IDC_BTN_SHOW_DIFF || nm->idFrom == IDC_BTN_SHOW_R2L))
-        {
-            const auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
-            if (cd->dwDrawStage == CDDS_PREPAINT) {
-                return CDRF_NOTIFYPOSTPAINT;
-            }
-            if (cd->dwDrawStage == CDDS_POSTPAINT) {
-                DrawColoredArrowGlyph(cd->hdc, cd->rc, static_cast<int>(nm->idFrom));
-                return CDRF_DODEFAULT;
             }
         }
         break;
@@ -3726,6 +4179,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         const int done = static_cast<int>(wParam);
         const int total = static_cast<int>(lParam);
         SendMessageW(g_app.hProgress, PBM_SETPOS, static_cast<WPARAM>(done), 0);
+        InvalidateRect(g_app.hProgress, nullptr, FALSE);
         wchar_t buf[160]{};
         swprintf_s(buf, Tr().statusProgressFmt, done, total);
         SetWindowTextW(g_app.hStatusLabel, buf);
@@ -3790,6 +4244,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         RemoveWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hListView, ListViewSubclassProc, 1);
         RemoveWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1);
+        RemoveWindowSubclass(g_app.hGrpShow, GroupBoxSubclassProc, 1);
+        RemoveWindowSubclass(g_app.hProgress, ProgressSubclassProc, 1);
+        for (HWND btn : {
+            g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
+            g_app.hBtnCompare, g_app.hChkAsymmetric,
+            g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
+            g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
+        }) {
+            RemoveWindowSubclass(btn, OwnerButtonSubclassProc, 1);
+        }
         PostQuitMessage(0);
         return 0;
     }
@@ -3831,6 +4295,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     g_app.hBrushDarkBg = CreateSolidBrush(DARK_BG_COLOR);
     g_app.hBrushDarkEdit = CreateSolidBrush(DARK_EDIT_COLOR);
     g_app.hBrushDarkRowAlt = CreateSolidBrush(DARK_ROW_ALT_COLOR);
+    g_app.hBrushLightBg = CreateSolidBrush(LIGHT_BG_COLOR);
+    g_app.hBrushLightEdit = CreateSolidBrush(LIGHT_EDIT_COLOR);
 
     g_app.hIconBig = reinterpret_cast<HICON>(LoadImageW(
         hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
@@ -3866,7 +4332,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     wcMain.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wcMain.hIcon = g_app.hIconBig;
     wcMain.hIconSm = g_app.hIconSmall;
-    wcMain.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DFACE + 1);
+    wcMain.hbrBackground = g_app.darkMode ? g_app.hBrushDarkBg : g_app.hBrushLightBg;
     wcMain.lpszClassName = MAIN_WND_CLASS;
     RegisterClassExW(&wcMain);
 
@@ -3877,7 +4343,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     wcPicker.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wcPicker.hIcon = g_app.hIconBig;
     wcPicker.hIconSm = g_app.hIconSmall;
-    wcPicker.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DFACE + 1);
+    wcPicker.hbrBackground = g_app.darkMode ? g_app.hBrushDarkBg : g_app.hBrushLightBg;
     wcPicker.lpszClassName = PICKER_WND_CLASS;
     RegisterClassExW(&wcPicker);
 
@@ -3934,5 +4400,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     if (g_app.hBrushDarkBg) DeleteObject(g_app.hBrushDarkBg);
     if (g_app.hBrushDarkEdit) DeleteObject(g_app.hBrushDarkEdit);
     if (g_app.hBrushDarkRowAlt) DeleteObject(g_app.hBrushDarkRowAlt);
+    if (g_app.hBrushLightBg) DeleteObject(g_app.hBrushLightBg);
+    if (g_app.hBrushLightEdit) DeleteObject(g_app.hBrushLightEdit);
     return static_cast<int>(msg.wParam);
 }
