@@ -86,7 +86,7 @@ export default function App() {
         <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-100 border border-slate-200 rounded-md px-3 py-2 font-mono">
           <Terminal className="w-4 h-4 text-slate-500 shrink-0" />
           <span>
-            cl.exe /std:c++20 /O2 /W4 /WX main.cpp /Fe:TwinDisk.exe
+            cl.exe /std:c++20 /O2 /W4 /WX /utf-8 main.cpp /Fe:TwinDisk.exe /link mpr.lib
           </span>
         </div>
       </header>

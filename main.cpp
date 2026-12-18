@@ -28,6 +28,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <winnetwk.h>
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "mpr.lib")
 
 namespace {
 
@@ -211,7 +213,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Folder Synchronizer",
         L"Compare (F5)",
         L"Subdirs",
-        L"Asymmetric (Mirror: delete orphans on right)",
+        L"Asymmetric",
         L"Show:",
         L"L->R",
         L"Equal",
@@ -255,8 +257,8 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Cannot create folder (%lu): %s",
         L"Delete error (%lu): %s",
         L"Select Folder",
-        L"Go",
-        L"Up (..)",
+        L"\u21B5",
+        L"\u2191",
         L"Name / Drive",
         L"Date Modified",
         L"Type",
@@ -280,10 +282,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Synchronisation de Dossiers",
         L"Comparer (F5)",
         L"Sous-doss.",
-        L"Asymétrique (Miroir : supprimer orphelins à droite)",
+        L"Asym\u00E9trique",
         L"Afficher :",
         L"G->D",
-        L"Égaux",
+        L"\u00C9gaux",
         L"Diff.",
         L"D->G",
         L"Doublons",
@@ -296,52 +298,52 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Sans ext.",
         L"Nom (G)", L"Taille (G)", L"Date (G)", L"Action", L"Date (D)", L"Taille (D)", L"Nom (D)",
         L"Ignorer",
-        L"Prêt - Saisissez (Tab), déposez ou choisissez deux dossiers puis Comparer (F5)",
+        L"Pr\u00EAt - Saisissez (Tab), d\u00E9posez ou choisissez deux dossiers puis Comparer (F5)",
         L"Analyse... %.1fs | %zu fichiers (%zu dossiers)",
         L"Annulation de l'analyse...",
-        L"Analyse annulée.",
-        L"Synchronisation en cours (4 threads parallèles)...",
+        L"Analyse annul\u00E9e.",
+        L"Synchronisation en cours (4 threads parall\u00E8les)...",
         L"Annulation de la synchronisation...",
-        L"Prêt - %zu fichiers en %llu ms (Égaux : %zu, Diff. : %zu, G seul : %zu, D seul : %zu) | Visibles : %zu | %zu sélectionnés",
-        L" [Nouveau dossier créé à la synchro]",
+        L"Pr\u00EAt - %zu fichiers en %llu ms (\u00C9gaux : %zu, Diff. : %zu, G seul : %zu, D seul : %zu) | Visibles : %zu | %zu s\u00E9lectionn\u00E9s",
+        L" [Nouveau dossier cr\u00E9\u00E9 \u00E0 la synchro]",
         L"Synchro : %d / %d (%s / %s) | %s | Restant : %s",
         L"Veuillez saisir les deux chemins (Gauche et Droite) avant de comparer.",
-        L"Les deux dossiers sélectionnés sont identiques. Choisissez deux dossiers distincts.",
-        L"Aucun fichier visible avec une action active (->, <-, X) à synchroniser.",
+        L"Les deux dossiers s\u00E9lectionn\u00E9s sont identiques. Choisissez deux dossiers distincts.",
+        L"Aucun fichier visible avec une action active (->, <-, X) \u00E0 synchroniser.",
         L"Confirmer la synchronisation",
-        L"Synchroniser les %zu fichiers actuellement visibles et filtrés ?\n\n  -> Copier Gauche -> Droite : %zu\n  <- Copier Droite -> Gauche : %zu\n  X  Supprimer à Droite (Miroir) : %zu",
+        L"Synchroniser les %zu fichiers actuellement visibles et filtr\u00E9s ?\n\n  -> Copier Gauche -> Droite : %zu\n  <- Copier Droite -> Gauche : %zu\n  X  Supprimer \u00E0 Droite (Miroir) : %zu",
         L"TwinDisk - Erreur d'analyse",
         L"Erreur inconnue lors de l'analyse.",
         L"TwinDisk - Avertissements",
-        L"Synchronisation terminée avec %zu erreurs :\n\n",
+        L"Synchronisation termin\u00E9e avec %zu erreurs :\n\n",
         L"Synchronisation en cours. Annuler et fermer ?",
         L"Dossier introuvable ou inaccessible : ",
         L"Erreur d'analyse (%lu) : %s",
-        L"Erreur d'énumération (%lu) : %s",
-        L"Opération annulée : ",
+        L"Erreur d'\u00E9num\u00E9ration (%lu) : %s",
+        L"Op\u00E9ration annul\u00E9e : ",
         L"Erreur de copie (%lu) : %s",
-        L"Échec vérification taille (%llu vs %llu octets) : %s",
-        L"Impossible de créer le dossier (%lu) : %s",
+        L"\u00C9chec v\u00E9rification taille (%llu vs %llu octets) : %s",
+        L"Impossible de cr\u00E9er le dossier (%lu) : %s",
         L"Erreur de suppression (%lu) : %s",
-        L"Sélectionner un dossier",
-        L"Aller",
-        L"Haut (..)",
+        L"S\u00E9lectionner un dossier",
+        L"\u21B5",
+        L"\u2191",
         L"Nom / Lecteur",
-        L"Modifié le",
+        L"Modifi\u00E9 le",
         L"Type",
         L"Dossier parent",
         L"Disque local",
-        L"Lecteur réseau (SMB)",
+        L"Lecteur r\u00E9seau (SMB)",
         L"Lecteur amovible",
         L"Lecteur optique",
         L"Disque RAM",
         L"Lecteur",
         L"Dossier",
-        L"Dossier sélectionné : ",
-        L"(sélectionnez un lecteur)",
-        L"Sélectionner",
+        L"Dossier s\u00E9lectionn\u00E9 : ",
+        L"(s\u00E9lectionnez un lecteur)",
+        L"S\u00E9lectionner",
         L"Annuler",
-        L"Veuillez sélectionner un dossier valide."
+        L"Veuillez s\u00E9lectionner un dossier valide."
     },
     // IT - Italiano
     {
@@ -349,7 +351,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Sincronizzazione Cartelle",
         L"Confronta (F5)",
         L"Sottocartelle",
-        L"Asimmetrico (Mirror: elimina orfani a Dx)",
+        L"Asimmetrico",
         L"Mostra:",
         L"Sx->Dx",
         L"Identici",
@@ -393,21 +395,21 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Impossibile creare la cartella (%lu): %s",
         L"Errore eliminazione (%lu): %s",
         L"Seleziona Cartella",
-        L"Vai",
-        L"Su (..)",
-        L"Nome / Unità",
+        L"\u21B5",
+        L"\u2191",
+        L"Nome / Unit\u00E0",
         L"Data modifica",
         L"Tipo",
         L"Cartella superiore",
         L"Disco locale",
-        L"Unità di rete (SMB)",
-        L"Unità rimovibile",
-        L"Unità ottica",
+        L"Unit\u00E0 di rete (SMB)",
+        L"Unit\u00E0 rimovibile",
+        L"Unit\u00E0 ottica",
         L"Disco RAM",
-        L"Unità",
+        L"Unit\u00E0",
         L"Cartella",
         L"Cartella selezionata: ",
-        L"(seleziona un'unità)",
+        L"(seleziona un'unit\u00E0)",
         L"Seleziona cartella",
         L"Annulla",
         L"Seleziona una cartella valida."
@@ -415,10 +417,10 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
     // ES - Español
     {
         L"es",
-        L"Sincronización de Carpetas",
+        L"Sincronizaci\u00F3n de Carpetas",
         L"Comparar (F5)",
         L"Subcarpetas",
-        L"Asimétrico (Espejo: eliminar huérfanos a la Der.)",
+        L"Asim\u00E9trico",
         L"Mostrar:",
         L"Iz->De",
         L"Iguales",
@@ -432,46 +434,46 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Extensiones:",
         L"Todas",
         L"Sin ext.",
-        L"Nombre (Iz)", L"Tamaño (Iz)", L"Fecha (Iz)", L"Acción", L"Fecha (De)", L"Tamaño (De)", L"Nombre (De)",
+        L"Nombre (Iz)", L"Tama\u00F1o (Iz)", L"Fecha (Iz)", L"Acci\u00F3n", L"Fecha (De)", L"Tama\u00F1o (De)", L"Nombre (De)",
         L"Ignorar",
         L"Listo - Escriba (Tab autocompleta), arrastre o elija dos carpetas y pulse Comparar (F5)",
         L"Escaneando... %.1fs | %zu archivos (%zu carpetas)",
         L"Cancelando escaneo...",
         L"Escaneo cancelado.",
         L"Sincronizando (4 hilos en paralelo)...",
-        L"Cancelando sincronización...",
+        L"Cancelando sincronizaci\u00F3n...",
         L"Listo - %zu archivos en %llu ms (Iguales: %zu, Dif.: %zu, Izq.: %zu, Der.: %zu) | Visibles: %zu | %zu selec.",
         L" [Nueva carpeta creada al sincronizar]",
         L"Sinc.: %d / %d (%s / %s) | %s | Restante: %s",
         L"Introduzca ambas rutas (Izquierda y Derecha) antes de comparar.",
         L"Las dos carpetas seleccionadas son iguales. Elija dos carpetas distintas.",
-        L"No hay archivos visibles con una acción activa (->, <-, X) para sincronizar.",
-        L"Confirmar sincronización",
-        L"¿Sincronizar los %zu archivos actualmente visibles y filtrados?\n\n  -> Copiar Izq. -> Der.: %zu\n  <- Copiar Der. -> Izq.: %zu\n  X  Eliminar en Der. (Espejo): %zu",
+        L"No hay archivos visibles con una acci\u00F3n activa (->, <-, X) para sincronizar.",
+        L"Confirmar sincronizaci\u00F3n",
+        L"\u00BFSincronizar los %zu archivos actualmente visibles y filtrados?\n\n  -> Copiar Izq. -> Der.: %zu\n  <- Copiar Der. -> Izq.: %zu\n  X  Eliminar en Der. (Espejo): %zu",
         L"TwinDisk - Error de escaneo",
         L"Error desconocido durante el escaneo.",
-        L"TwinDisk - Avisos de sincronización",
-        L"Sincronización completada con %zu errores:\n\n",
-        L"Sincronización en curso. ¿Cancelar y cerrar?",
+        L"TwinDisk - Avisos de sincronizaci\u00F3n",
+        L"Sincronizaci\u00F3n completada con %zu errores:\n\n",
+        L"Sincronizaci\u00F3n en curso. \u00BFCancelar y cerrar?",
         L"Carpeta no encontrada o inaccesible: ",
         L"Error de escaneo (%lu): %s",
-        L"Error de enumeración (%lu): %s",
-        L"Operación cancelada: ",
+        L"Error de enumeraci\u00F3n (%lu): %s",
+        L"Operaci\u00F3n cancelada: ",
         L"Error de copia (%lu): %s",
-        L"Error verificación tamaño (%llu vs %llu bytes): %s",
+        L"Error verificaci\u00F3n tama\u00F1o (%llu vs %llu bytes): %s",
         L"No se puede crear carpeta (%lu): %s",
         L"Error al eliminar (%lu): %s",
         L"Seleccionar carpeta",
-        L"Ir",
-        L"Subir (..)",
+        L"\u21B5",
+        L"\u2191",
         L"Nombre / Unidad",
         L"Fecha modif.",
         L"Tipo",
         L"Carpeta superior",
         L"Disco local",
         L"Unidad de red (SMB)",
-        L"Unidad extraíble",
-        L"Unidad óptica",
+        L"Unidad extra\u00EDble",
+        L"Unidad \u00F3ptica",
         L"Disco RAM",
         L"Unidad",
         L"Carpeta",
@@ -479,7 +481,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(seleccione una unidad)",
         L"Seleccionar carpeta",
         L"Cancelar",
-        L"Seleccione una carpeta válida."
+        L"Seleccione una carpeta v\u00E1lida."
     },
     // DE - Deutsch
     {
@@ -487,7 +489,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Ordner-Synchronisierung",
         L"Vergleichen (F5)",
         L"Unterordner",
-        L"Asymmetrisch (Spiegeln: Verwaiste rechts löschen)",
+        L"Asymmetrisch",
         L"Anzeigen:",
         L"L->R",
         L"Gleich",
@@ -496,67 +498,67 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Duplikate",
         L"Einzelne",
         L"Synchronisieren",
-        L"Schließen",
+        L"Schlie\u00DFen",
         L"Abbrechen",
         L"Erweiterungen:",
         L"Alle",
         L"Ohne Erw.",
-        L"Name (L)", L"Größe (L)", L"Datum (L)", L"Aktion", L"Datum (R)", L"Größe (R)", L"Name (R)",
+        L"Name (L)", L"Gr\u00F6\u00DFe (L)", L"Datum (L)", L"Aktion", L"Datum (R)", L"Gr\u00F6\u00DFe (R)", L"Name (R)",
         L"Ignorieren",
-        L"Bereit - Pfad eingeben (Tab), hineinziehen oder Ordner wählen und Vergleichen (F5)",
+        L"Bereit - Pfad eingeben (Tab), hineinziehen oder Ordner w\u00E4hlen und Vergleichen (F5)",
         L"Scannen... %.1fs | %zu Dateien (%zu Ordner)",
         L"Scan wird abgebrochen...",
         L"Scan abgebrochen.",
-        L"Synchronisierung läuft (4 parallele Threads)...",
+        L"Synchronisierung l\u00E4uft (4 parallele Threads)...",
         L"Synchronisierung wird abgebrochen...",
         L"Bereit - %zu Dateien in %llu ms (Gleich: %zu, Ungl.: %zu, Nur L: %zu, Nur R: %zu) | Sichtbar: %zu | %zu gew.",
         L" [Neuer Ordner wird beim Sync erstellt]",
         L"Sync: %d / %d (%s / %s) | %s | Verbl.: %s",
         L"Bitte geben Sie vor dem Vergleich beide Ordnerpfade (Links und Rechts) an.",
-        L"Die beiden gewählten Ordner sind identisch. Bitte wählen Sie zwei verschiedene Ordner.",
+        L"Die beiden gew\u00E4hlten Ordner sind identisch. Bitte w\u00E4hlen Sie zwei verschiedene Ordner.",
         L"Keine sichtbaren Dateien mit aktiver Aktion (->, <-, X) zum Synchronisieren.",
-        L"Synchronisierung bestätigen",
-        L"Die %zu aktuell sichtbaren und gefilterten Dateien synchronisieren?\n\n  -> Kopieren Links -> Rechts: %zu\n  <- Kopieren Rechts -> Links: %zu\n  X  Rechts löschen (Spiegeln): %zu",
+        L"Synchronisierung best\u00E4tigen",
+        L"Die %zu aktuell sichtbaren und gefilterten Dateien synchronisieren?\n\n  -> Kopieren Links -> Rechts: %zu\n  <- Kopieren Rechts -> Links: %zu\n  X  Rechts l\u00F6schen (Spiegeln): %zu",
         L"TwinDisk - Scanfehler",
         L"Unbekannter Fehler beim Scannen.",
         L"TwinDisk - Hinweise",
         L"Synchronisierung mit %zu Fehlern abgeschlossen:\n\n",
-        L"Synchronisierung läuft. Abbrechen und schließen?",
+        L"Synchronisierung l\u00E4uft. Abbrechen und schlie\u00DFen?",
         L"Ordner nicht gefunden oder nicht erreichbar: ",
         L"Scanfehler (%lu): %s",
         L"Auflistungsfehler (%lu): %s",
         L"Vorgang abgebrochen: ",
         L"Kopierfehler (%lu): %s",
-        L"Größenprüfung fehlgeschlagen (%llu vs %llu Bytes): %s",
+        L"Gr\u00F6\u00DFenpr\u00FCfung fehlgeschlagen (%llu vs %llu Bytes): %s",
         L"Ordner nicht erstellbar (%lu): %s",
-        L"Löschfehler (%lu): %s",
-        L"Ordner auswählen",
-        L"Öffnen",
-        L"Hoch (..)",
+        L"L\u00F6schfehler (%lu): %s",
+        L"Ordner ausw\u00E4hlen",
+        L"\u21B5",
+        L"\u2191",
         L"Name / Laufwerk",
-        L"Änderungsdatum",
+        L"\u00C4nderungsdatum",
         L"Typ",
-        L"Übergeordneter Ordner",
-        L"Lokaler Datenträger",
+        L"\u00DCbergeordneter Ordner",
+        L"Lokaler Datentr\u00E4ger",
         L"Netzlaufwerk (SMB)",
-        L"Wechseldatenträger",
+        L"Wechseldatentr\u00E4ger",
         L"Optisches Laufwerk",
         L"RAM-Laufwerk",
         L"Laufwerk",
         L"Ordner",
-        L"Ausgewählter Ordner: ",
-        L"(Laufwerk wählen)",
-        L"Ordner wählen",
+        L"Ausgew\u00E4hlter Ordner: ",
+        L"(Laufwerk w\u00E4hlen)",
+        L"Ordner w\u00E4hlen",
         L"Abbrechen",
-        L"Bitte wählen Sie einen gültigen Ordner."
+        L"Bitte w\u00E4hlen Sie einen g\u00FCltigen Ordner."
     },
     // SV - Svenska
     {
         L"sv",
         L"Mappsynkronisering",
-        L"Jämför (F5)",
+        L"J\u00E4mf\u00F6r (F5)",
         L"Undermappar",
-        L"Asymmetrisk (Spegla: ta bort överblivna till höger)",
+        L"Asymmetrisk",
         L"Visa:",
         L"V->H",
         L"Lika",
@@ -565,59 +567,59 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Dubbletter",
         L"Ensamma",
         L"Synkronisera",
-        L"Stäng",
+        L"St\u00E4ng",
         L"Avbryt",
-        L"Filändelser:",
+        L"Fil\u00E4ndelser:",
         L"Alla",
-        L"Utan änd.",
-        L"Namn (V)", L"Storlek (V)", L"Datum (V)", L"Åtgärd", L"Datum (H)", L"Storlek (H)", L"Namn (H)",
+        L"Utan \u00E4nd.",
+        L"Namn (V)", L"Storlek (V)", L"Datum (V)", L"\u00C5tg\u00E4rd", L"Datum (H)", L"Storlek (H)", L"Namn (H)",
         L"Ignorera",
-        L"Redo - Skriv (Tab kompletterar), släpp eller välj två mappar och tryck Jämför (F5)",
+        L"Redo - Skriv (Tab kompletterar), sl\u00E4pp eller v\u00E4lj tv\u00E5 mappar och tryck J\u00E4mf\u00F6r (F5)",
         L"Skannar... %.1fs | %zu filer (%zu mappar)",
         L"Avbryter skanning...",
         L"Skanning avbruten.",
-        L"Synkroniserar (4 parallella trådar)...",
+        L"Synkroniserar (4 parallella tr\u00E5dar)...",
         L"Avbryter synkronisering...",
-        L"Redo - %zu filer på %llu ms (Lika: %zu, Olika: %zu, Endast V: %zu, Endast H: %zu) | Synliga: %zu | %zu valda",
+        L"Redo - %zu filer p\u00E5 %llu ms (Lika: %zu, Olika: %zu, Endast V: %zu, Endast H: %zu) | Synliga: %zu | %zu valda",
         L" [Ny mapp skapas vid synkronisering]",
         L"Synk: %d / %d (%s / %s) | %s | Kvar: %s",
-        L"Ange både vänster och höger mappsökväg innan jämförelse.",
-        L"De två valda mapparna är identiska. Välj två olika mappar.",
-        L"Inga synliga filer med aktiv åtgärd (->, <-, X) att synkronisera.",
-        L"Bekräfta synkronisering",
-        L"Synkronisera de %zu synliga och filtrerade filerna?\n\n  -> Kopiera Vänster -> Höger: %zu\n  <- Kopiera Höger -> Vänster: %zu\n  X  Ta bort till Höger (Spegla): %zu",
+        L"Ange b\u00E5de v\u00E4nster och h\u00F6ger mapps\u00F6kv\u00E4g innan j\u00E4mf\u00F6relse.",
+        L"De tv\u00E5 valda mapparna \u00E4r identiska. V\u00E4lj tv\u00E5 olika mappar.",
+        L"Inga synliga filer med aktiv \u00E5tg\u00E4rd (->, <-, X) att synkronisera.",
+        L"Bekr\u00E4fta synkronisering",
+        L"Synkronisera de %zu synliga och filtrerade filerna?\n\n  -> Kopiera V\u00E4nster -> H\u00F6ger: %zu\n  <- Kopiera H\u00F6ger -> V\u00E4nster: %zu\n  X  Ta bort till H\u00F6ger (Spegla): %zu",
         L"TwinDisk - Skanningsfel",
-        L"Okänt fel vid skanning.",
+        L"Ok\u00E4nt fel vid skanning.",
         L"TwinDisk - Synkroniseringsvarningar",
-        L"Synkronisering slutförd med %zu fel:\n\n",
-        L"Synkronisering pågår. Avbryta och stänga?",
-        L"Mappen hittades inte eller är otillgänglig: ",
+        L"Synkronisering slutf\u00F6rd med %zu fel:\n\n",
+        L"Synkronisering p\u00E5g\u00E5r. Avbryta och st\u00E4nga?",
+        L"Mappen hittades inte eller \u00E4r otillg\u00E4nglig: ",
         L"Skanningsfel (%lu): %s",
-        L"Uppräkningsfel (%lu): %s",
-        L"Åtgärden avbröts: ",
+        L"Uppr\u00E4kningsfel (%lu): %s",
+        L"\u00C5tg\u00E4rden avbr\u00F6ts: ",
         L"Kopieringsfel (%lu): %s",
         L"Storlekskontroll misslyckades (%llu mot %llu byte): %s",
         L"Kan inte skapa mapp (%lu): %s",
         L"Borttagningsfel (%lu): %s",
-        L"Välj mapp",
-        L"Gå",
-        L"Upp (..)",
+        L"V\u00E4lj mapp",
+        L"\u21B5",
+        L"\u2191",
         L"Namn / Enhet",
-        L"Ändrad",
+        L"\u00C4ndrad",
         L"Typ",
-        L"Överordnad mapp",
+        L"\u00D6verordnad mapp",
         L"Lokal disk",
-        L"Nätverksenhet (SMB)",
+        L"N\u00E4tverksenhet (SMB)",
         L"Flyttbar enhet",
         L"Optisk enhet",
         L"RAM-disk",
         L"Enhet",
         L"Mapp",
         L"Vald mapp: ",
-        L"(välj en enhet)",
-        L"Välj mapp",
+        L"(v\u00E4lj en enhet)",
+        L"V\u00E4lj mapp",
         L"Avbryt",
-        L"Välj en giltig mapp."
+        L"V\u00E4lj en giltig mapp."
     }
 }};
 
@@ -736,10 +738,28 @@ std::wstring ToWin32LongPath(const std::wstring& path) {
     if (path.size() >= 4 && path[0] == L'\\' && path[1] == L'\\' && path[2] == L'?' && path[3] == L'\\') {
         return path;
     }
-    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\' && path[2] != L'?') {
         return L"\\\\?\\UNC\\" + path.substr(2);
     }
-    if (path.size() >= 2 && path[1] == L':') {
+    if (path.size() >= 2 && std::iswalpha(path[0]) && path[1] == L':') {
+        std::wstring root = path.substr(0, 2) + L"\\";
+        const UINT drvType = GetDriveTypeW(root.c_str());
+        if (drvType == DRIVE_REMOTE) {
+            if (path.size() >= 250) {
+                wchar_t uncBuf[MAX_PATH * 2]{};
+                DWORD uncSize = static_cast<DWORD>(_countof(uncBuf));
+                wchar_t drv[3] = { path[0], L':', L'\0' };
+                if (WNetGetConnectionW(drv, uncBuf, &uncSize) == NO_ERROR && uncBuf[0] == L'\\' && uncBuf[1] == L'\\') {
+                    std::wstring fullUnc = uncBuf;
+                    if (path.size() > 2) {
+                        if (path[2] != L'\\' && fullUnc.back() != L'\\') fullUnc.push_back(L'\\');
+                        fullUnc += path.substr((path[2] == L'\\') ? 3 : 2);
+                    }
+                    return L"\\\\?\\UNC\\" + fullUnc.substr(2);
+                }
+            }
+            return path;
+        }
         return L"\\\\?\\" + path;
     }
     return path;
@@ -747,9 +767,20 @@ std::wstring ToWin32LongPath(const std::wstring& path) {
 
 bool DirectoryExistsWin32(const std::wstring& path) {
     if (path.empty()) return false;
-    const std::wstring lp = ToWin32LongPath(path);
-    const DWORD attrs = GetFileAttributesW(lp.c_str());
-    return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    if (path.size() >= 240 || (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')) {
+        const std::wstring lp = ToWin32LongPath(path);
+        if (lp != path) {
+            attrs = GetFileAttributesW(lp.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES) {
+                return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            }
+        }
+    }
+    return false;
 }
 
 bool HasReachableRoot(const std::wstring& path) {
@@ -1141,6 +1172,9 @@ struct AppState {
     ULONGLONG             syncLastTick = 0;
     uint64_t              syncLastBytes = 0;
     double                syncSmoothedBps = 0.0;
+    double                syncSmoothedEtaSec = -1.0;
+    ULONGLONG             syncLastEtaTick = 0;
+    std::wstring          syncCachedEtaStr;
     std::wstring          progressOverlayText;
 
     std::thread           workerThread;
@@ -1897,11 +1931,11 @@ bool ScanDirectoryTree(
         dirsScanned.fetch_add(1, std::memory_order_relaxed);
 
         const std::wstring fullDir = relDir.empty() ? rootDir : JoinPath(rootDir, relDir);
-        const std::wstring mask = ToWin32LongPath(MakeSearchMask(fullDir));
+        const std::wstring rawMask = MakeSearchMask(fullDir);
         WIN32_FIND_DATAW fd{};
 
         HANDLE hFind = FindFirstFileExW(
-            mask.c_str(),
+            rawMask.c_str(),
             FindExInfoBasic,
             &fd,
             FindExSearchNameMatch,
@@ -1912,13 +1946,18 @@ bool ScanDirectoryTree(
             const DWORD err = GetLastError();
             if (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
                 hFind = FindFirstFileExW(
-                    mask.c_str(),
+                    rawMask.c_str(),
                     FindExInfoBasic,
                     &fd,
                     FindExSearchNameMatch,
                     nullptr,
                     0);
             }
+        }
+
+        if (hFind == INVALID_HANDLE_VALUE && rawMask.size() >= 240) {
+            const std::wstring longMask = ToWin32LongPath(rawMask);
+            hFind = FindFirstFileExW(longMask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
         }
 
         if (hFind == INVALID_HANDLE_VALUE) {
@@ -2234,21 +2273,22 @@ std::wstring GetDriveTypeLabel(const std::wstring& root) {
 
 std::vector<DirMetaEntry> EnumerateSubdirectoriesWithDates(const std::wstring& dir) {
     std::vector<DirMetaEntry> dirs;
-    const std::wstring mask = ToWin32LongPath(MakeSearchMask(dir));
+    const std::wstring rawMask = MakeSearchMask(dir);
     WIN32_FIND_DATAW fd{};
     HANDLE hFind = FindFirstFileExW(
-        mask.c_str(),
+        rawMask.c_str(),
         FindExInfoBasic,
         &fd,
         FindExSearchLimitToDirectories,
         nullptr,
         FIND_FIRST_EX_LARGE_FETCH);
 
-    if (hFind == INVALID_HANDLE_VALUE) {
-        const DWORD err = GetLastError();
-        if (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
-            hFind = FindFirstFileExW(mask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
-        }
+    if (hFind == INVALID_HANDLE_VALUE && (GetLastError() == ERROR_INVALID_PARAMETER || GetLastError() == ERROR_NOT_SUPPORTED)) {
+        hFind = FindFirstFileExW(rawMask.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    }
+    if (hFind == INVALID_HANDLE_VALUE && rawMask.size() >= 240) {
+        const std::wstring longMask = ToWin32LongPath(rawMask);
+        hFind = FindFirstFileExW(longMask.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     }
     if (hFind == INVALID_HANDLE_VALUE) return dirs;
 
@@ -2502,12 +2542,6 @@ void PickerPopulate(FolderPickerState& st, const std::wstring& path, bool syncTr
         g_app.acSuppressChange = false;
         EnableWindow(st.hBtnUp, TRUE);
 
-        PickerItem up;
-        up.name = L"[ .. ]";
-        up.typeLabel = tr.pkParentLabel;
-        up.isParent = true;
-        st.entries.push_back(std::move(up));
-
         const auto dirs = EnumerateSubdirectoriesWithDates(st.currentDir);
         for (const auto& dirEntry : dirs) {
             PickerItem d;
@@ -2586,16 +2620,16 @@ void PickerAcceptCurrent(FolderPickerState& st) {
 
 void PickerLayout(FolderPickerState& st, int w, int h) {
     const int pad = ScaleDpi(10);
-    const int gap = ScaleDpi(8);
+    const int gap = ScaleDpi(6);
     const int rowH = ScaleDpi(26);
-    const int btnGoW = ScaleDpi(64);
-    const int btnUpW = ScaleDpi(82);
+    const int btnGoW = ScaleDpi(32);
+    const int btnUpW = ScaleDpi(32);
     const int btnActionW = ScaleDpi(140);
 
     if (st.rcEditBox.right > st.rcEditBox.left) {
         InvalidateRect(st.hDlg, &st.rcEditBox, TRUE);
     }
-    const int editW = std::max(ScaleDpi(120), w - pad * 4 - btnGoW - btnUpW);
+    const int editW = std::max(ScaleDpi(120), w - pad * 2 - btnGoW - btnUpW - gap * 2);
     st.rcEditBox = RECT{ pad, pad, pad + editW, pad + rowH };
     const int editInnerH = ScaleDpi(16);
     const int editInnerY = st.rcEditBox.top + std::max(1, (rowH - editInnerH) / 2);
@@ -2603,8 +2637,8 @@ void PickerLayout(FolderPickerState& st, int w, int h) {
     MoveWindow(st.hEditPath, st.rcEditBox.left + editPadX, editInnerY,
                std::max(ScaleDpi(40), editW - editPadX * 2), editInnerH, TRUE);
 
-    MoveWindow(st.hBtnGo, pad * 2 + editW, pad, btnGoW, rowH, TRUE);
-    MoveWindow(st.hBtnUp, pad * 3 + editW + btnGoW, pad, btnUpW, rowH, TRUE);
+    MoveWindow(st.hBtnGo, pad + editW + gap, pad, btnGoW, rowH, TRUE);
+    MoveWindow(st.hBtnUp, pad + editW + gap + btnGoW + gap, pad, btnUpW, rowH, TRUE);
 
     const int bodyTop = pad * 2 + rowH;
     const int bottomAreaH = rowH + pad * 2;
@@ -2902,6 +2936,24 @@ LRESULT CALLBACK FolderPickerWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
                     auto* data = reinterpret_cast<TreeNodeData*>(nmtv->itemNew.lParam);
                     if (data) {
                         PickerPopulate(*st, data->fullPath, false);
+                    }
+                    return 0;
+                }
+                if (nm->code == NM_DBLCLK || nm->code == NM_CLICK) {
+                    TVHITTESTINFO ht{};
+                    GetCursorPos(&ht.pt);
+                    ScreenToClient(st->hTree, &ht.pt);
+                    HTREEITEM hHit = TreeView_HitTest(st->hTree, &ht);
+                    if (hHit && (ht.flags & (TVHT_ONITEM | TVHT_ONITEMLABEL))) {
+                        TVITEMW tvi{};
+                        tvi.mask = TVIF_PARAM;
+                        tvi.hItem = hHit;
+                        if (TreeView_GetItem(st->hTree, &tvi)) {
+                            auto* data = reinterpret_cast<TreeNodeData*>(tvi.lParam);
+                            if (data && !data->fullPath.empty()) {
+                                PickerPopulate(*st, data->fullPath, false);
+                            }
+                        }
                     }
                     return 0;
                 }
@@ -3349,42 +3401,56 @@ void LayoutControls() {
     MoveWindow(g_app.hBtnBrowseRight, x, row1Y, browseW, row1H, TRUE);
 
     // Row 2: Compact 62px bar with Compare + Subdirs + Asymmetric on left, horizontal Show group in center, Sync/Close on right
+    // Row 2: Left: [Compare (F5)], Center: [Mostra:] 3 cols x 2 rows, Right: [Options] + [Sync / Close]
     const int row2Y = row1Y + row1H + ScaleDpi(8);
     const int row2H = ScaleDpi(62);
 
-    const int leftColW = ScaleDpi(268);
-    const int rightColW = ScaleDpi(134);
-    const int cmpW = ScaleDpi(142);
+    const int cmpW = ScaleDpi(136);
+    const int chkColW = ScaleDpi(116);
+    const int actW = ScaleDpi(118);
+    const int rightTotalW = chkColW + gap + actW;
+    const int rightX = w - pad - rightTotalW;
 
-    MoveWindow(g_app.hBtnCompare, pad, row2Y + ScaleDpi(2), cmpW, ScaleDpi(28), TRUE);
-    MoveWindow(g_app.hChkSubdirs, pad + cmpW + ScaleDpi(6), row2Y + ScaleDpi(2), leftColW - cmpW - ScaleDpi(6), ScaleDpi(28), TRUE);
-    MoveWindow(g_app.hChkAsymmetric, pad, row2Y + ScaleDpi(32), leftColW, ScaleDpi(30), TRUE);
+    // Compare button: prominent on the left
+    MoveWindow(g_app.hBtnCompare, pad, row2Y + ScaleDpi(2), cmpW, ScaleDpi(58), TRUE);
 
-    const int rightX = w - pad - rightColW;
-    MoveWindow(g_app.hBtnSync, rightX, row2Y + ScaleDpi(2), rightColW, ScaleDpi(28), TRUE);
-    MoveWindow(g_app.hBtnClose, rightX, row2Y + ScaleDpi(33), rightColW, ScaleDpi(28), TRUE);
+    // Right side: Checkboxes column + Action buttons column
+    const int chkX = rightX;
+    MoveWindow(g_app.hChkSubdirs, chkX, row2Y + ScaleDpi(3), chkColW, ScaleDpi(27), TRUE);
+    MoveWindow(g_app.hChkAsymmetric, chkX, row2Y + ScaleDpi(32), chkColW, ScaleDpi(27), TRUE);
 
-    const int grpX = pad + leftColW + ScaleDpi(10);
-    const int grpW = std::max(ScaleDpi(320), rightX - grpX - ScaleDpi(10));
+    const int actX = chkX + chkColW + gap;
+    MoveWindow(g_app.hBtnSync, actX, row2Y + ScaleDpi(2), actW, ScaleDpi(28), TRUE);
+    MoveWindow(g_app.hBtnClose, actX, row2Y + ScaleDpi(32), actW, ScaleDpi(28), TRUE);
+
+    // Center: Mostra: group box with 3 columns x 2 rows of buttons
+    const int grpX = pad + cmpW + ScaleDpi(10);
+    const int grpW = std::max(ScaleDpi(290), rightX - grpX - ScaleDpi(10));
     MoveWindow(g_app.hGrpShow, grpX, row2Y, grpW, row2H, TRUE);
 
     const int innerPad = ScaleDpi(10);
-    const int btnTop = row2Y + ScaleDpi(19);
-    const int btnH = ScaleDpi(38);
-    const int dupW = std::clamp((grpW - innerPad * 2) / 4, ScaleDpi(84), ScaleDpi(112));
-    const int statusAreaW = std::max(ScaleDpi(180), grpW - innerPad * 3 - dupW);
-    const int sBtnW = std::max(ScaleDpi(48), (statusAreaW - gap * 3) / 4);
+    const int btnTop1 = row2Y + ScaleDpi(18);
+    const int btnTop2 = btnTop1 + ScaleDpi(19) + ScaleDpi(3);
+    const int btnH = ScaleDpi(19);
 
-    int sx = grpX + innerPad;
-    MoveWindow(g_app.hBtnShowL2R, sx, btnTop, sBtnW, btnH, TRUE); sx += sBtnW + gap;
-    MoveWindow(g_app.hBtnShowEq, sx, btnTop, sBtnW, btnH, TRUE);  sx += sBtnW + gap;
-    MoveWindow(g_app.hBtnShowDiff, sx, btnTop, sBtnW, btnH, TRUE); sx += sBtnW + gap;
-    MoveWindow(g_app.hBtnShowR2L, sx, btnTop, sBtnW, btnH, TRUE);
+    const int availW = std::max(ScaleDpi(180), grpW - innerPad * 2);
+    const int colW = std::max(ScaleDpi(55), (availW - gap * 2) / 3);
 
-    const int dupX = grpX + grpW - innerPad - dupW;
-    const int halfH = ScaleDpi(18);
-    MoveWindow(g_app.hBtnShowDups, dupX, btnTop, dupW, halfH, TRUE);
-    MoveWindow(g_app.hBtnShowSingles, dupX, btnTop + halfH + ScaleDpi(2), dupW, halfH, TRUE);
+    // Column 1 (Direction): Top = L->R, Bottom = R->L
+    const int c1X = grpX + innerPad;
+    MoveWindow(g_app.hBtnShowL2R, c1X, btnTop1, colW, btnH, TRUE);
+    MoveWindow(g_app.hBtnShowR2L, c1X, btnTop2, colW, btnH, TRUE);
+
+    // Column 2 (Content): Top = Diff, Bottom = Equal
+    const int c2X = c1X + colW + gap;
+    MoveWindow(g_app.hBtnShowDiff, c2X, btnTop1, colW, btnH, TRUE);
+    MoveWindow(g_app.hBtnShowEq, c2X, btnTop2, colW, btnH, TRUE);
+
+    // Column 3 (Presence): Top = Duplicates, Bottom = Singles
+    const int c3X = c2X + colW + gap;
+    const int c3W = std::max(ScaleDpi(55), grpX + grpW - innerPad - c3X);
+    MoveWindow(g_app.hBtnShowDups, c3X, btnTop1, c3W, btnH, TRUE);
+    MoveWindow(g_app.hBtnShowSingles, c3X, btnTop2, c3W, btnH, TRUE);
 
     // Row 3: Extension bar
     const int row3Y = row2Y + row2H + ScaleDpi(8);
@@ -3844,6 +3910,9 @@ void StartSynchronize() {
     g_app.syncLastTick = g_app.syncStartTick;
     g_app.syncLastBytes = 0;
     g_app.syncSmoothedBps = 0.0;
+    g_app.syncSmoothedEtaSec = -1.0;
+    g_app.syncLastEtaTick = 0;
+    g_app.syncCachedEtaStr = L"--";
     g_app.scanMarqueeActive = false;
     g_app.progressOverlayText = L"0%";
 
@@ -3943,7 +4012,7 @@ void DrawColoredArrowGlyphCentered(HDC hdc, int cx, int cy, int ctrlId, bool ena
         col = g_app.darkMode ? RGB(100, 100, 108) : RGB(160, 160, 168);
     }
 
-    const int halfSpan = ScaleDpi(8);
+    const int halfSpan = ScaleDpi(6);
     const int x0 = cx - halfSpan;
     const int x1 = cx + halfSpan;
     HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
@@ -3952,27 +4021,27 @@ void DrawColoredArrowGlyphCentered(HDC hdc, int cx, int cy, int ctrlId, bool ena
     if (ctrlId == IDC_BTN_SHOW_L2R) {
         MoveToEx(hdc, x0, cy, nullptr);
         LineTo(hdc, x1 - ScaleDpi(1), cy);
-        MoveToEx(hdc, x1 - ScaleDpi(5), cy - ScaleDpi(4), nullptr);
+        MoveToEx(hdc, x1 - ScaleDpi(4), cy - ScaleDpi(3), nullptr);
         LineTo(hdc, x1, cy);
-        LineTo(hdc, x1 - ScaleDpi(5), cy + ScaleDpi(4));
+        LineTo(hdc, x1 - ScaleDpi(4), cy + ScaleDpi(3));
     } else if (ctrlId == IDC_BTN_SHOW_R2L) {
         MoveToEx(hdc, x1, cy, nullptr);
         LineTo(hdc, x0 + ScaleDpi(1), cy);
-        MoveToEx(hdc, x0 + ScaleDpi(5), cy - ScaleDpi(4), nullptr);
+        MoveToEx(hdc, x0 + ScaleDpi(4), cy - ScaleDpi(3), nullptr);
         LineTo(hdc, x0, cy);
-        LineTo(hdc, x0 + ScaleDpi(5), cy + ScaleDpi(4));
+        LineTo(hdc, x0 + ScaleDpi(4), cy + ScaleDpi(3));
     } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(3));
-        MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(3), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy + ScaleDpi(3));
+        MoveToEx(hdc, x0 + ScaleDpi(1), cy - ScaleDpi(2), nullptr);
+        LineTo(hdc, x1 - ScaleDpi(1), cy - ScaleDpi(2));
+        MoveToEx(hdc, x0 + ScaleDpi(1), cy + ScaleDpi(2), nullptr);
+        LineTo(hdc, x1 - ScaleDpi(1), cy + ScaleDpi(2));
     } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
-        MoveToEx(hdc, x0 + ScaleDpi(2), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(3));
-        MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(3), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy + ScaleDpi(3));
-        MoveToEx(hdc, x0 + ScaleDpi(4), cy + ScaleDpi(6), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(4), cy - ScaleDpi(6));
+        MoveToEx(hdc, x0 + ScaleDpi(1), cy - ScaleDpi(2), nullptr);
+        LineTo(hdc, x1 - ScaleDpi(1), cy - ScaleDpi(2));
+        MoveToEx(hdc, x0 + ScaleDpi(1), cy + ScaleDpi(2), nullptr);
+        LineTo(hdc, x1 - ScaleDpi(1), cy + ScaleDpi(2));
+        MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(4), nullptr);
+        LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(4));
     }
 
     SelectObject(hdc, oldPen);
@@ -4166,6 +4235,35 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
         RECT lblRc{ startX + iconW + iconGap, rc.top, rc.right - ScaleDpi(4), rc.bottom };
         DrawTextW(hdc, text.c_str(), -1, &lblRc, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    } else if (id == IDC_PK_BTN_GO) {
+        const int cx = (rc.left + rc.right) / 2;
+        const int cy = (rc.top + rc.bottom) / 2;
+        const int span = ScaleDpi(5);
+        const int head = ScaleDpi(3);
+        HPEN penG = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), textCol);
+        HGDIOBJ oldP = SelectObject(hdc, penG);
+        MoveToEx(hdc, cx + span, cy - span, nullptr);
+        LineTo(hdc, cx + span, cy + ScaleDpi(2));
+        LineTo(hdc, cx - span, cy + ScaleDpi(2));
+        LineTo(hdc, cx - span + head, cy + ScaleDpi(2) - head);
+        MoveToEx(hdc, cx - span, cy + ScaleDpi(2), nullptr);
+        LineTo(hdc, cx - span + head, cy + ScaleDpi(2) + head);
+        SelectObject(hdc, oldP);
+        DeleteObject(penG);
+    } else if (id == IDC_PK_BTN_UP) {
+        const int cx = (rc.left + rc.right) / 2;
+        const int cy = (rc.top + rc.bottom) / 2;
+        const int span = ScaleDpi(5);
+        const int head = ScaleDpi(3);
+        HPEN penG = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), textCol);
+        HGDIOBJ oldP = SelectObject(hdc, penG);
+        MoveToEx(hdc, cx, cy + span, nullptr);
+        LineTo(hdc, cx, cy - span);
+        LineTo(hdc, cx - head, cy - span + head);
+        MoveToEx(hdc, cx, cy - span, nullptr);
+        LineTo(hdc, cx + head, cy - span + head);
+        SelectObject(hdc, oldP);
+        DeleteObject(penG);
     } else {
         RECT txtRc = rc;
         InflateRect(&txtRc, -ScaleDpi(4), -ScaleDpi(1));
@@ -4680,20 +4778,52 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 g_app.syncLastBytes = bytesDone;
             }
 
-            double avgBps = 0.0;
+            double overallAvgBps = 0.0;
             const ULONGLONG totalElapsedMs = (now >= g_app.syncStartTick) ? (now - g_app.syncStartTick) : 0;
-            if (totalElapsedMs >= 400 && bytesDone > 0) {
-                avgBps = (static_cast<double>(bytesDone) * 1000.0) / static_cast<double>(totalElapsedMs);
+            if (totalElapsedMs >= 800 && bytesDone > 0) {
+                overallAvgBps = (static_cast<double>(bytesDone) * 1000.0) / static_cast<double>(totalElapsedMs);
             }
-            const double rateBps = (g_app.syncSmoothedBps > 10.0) ? g_app.syncSmoothedBps : avgBps;
 
-            std::wstring etaStr = L"--";
-            if (totalBytes > bytesDone && rateBps > 64.0) {
-                const double remSec = static_cast<double>(totalBytes - bytesDone) / rateBps;
-                etaStr = FormatDurationCompact(static_cast<uint64_t>(remSec + 0.5));
-            } else if (totalBytes > 0 && bytesDone >= totalBytes) {
-                etaStr = L"0s";
+            const double displayRateBps = (g_app.syncSmoothedBps > 10.0) ? g_app.syncSmoothedBps : overallAvgBps;
+
+            // Stabilize ETA: update once every ~1000ms and anchor firmly to cumulative overallAvgBps
+            if (g_app.syncLastEtaTick == 0 || now >= g_app.syncLastEtaTick + 1000) {
+                if (totalBytes > 0 && bytesDone >= totalBytes) {
+                    g_app.syncSmoothedEtaSec = 0.0;
+                    g_app.syncCachedEtaStr = L"0s";
+                    g_app.syncLastEtaTick = now;
+                } else if (totalElapsedMs < 1500 || bytesDone == 0) {
+                    // Initial calibration window
+                    g_app.syncCachedEtaStr = L"--";
+                } else {
+                    double effectiveEtaRate = overallAvgBps;
+                    if (g_app.syncSmoothedBps > 10.0 && overallAvgBps > 0.0) {
+                        const double floorRate = overallAvgBps * 0.45;
+                        const double boundedInst = std::max(g_app.syncSmoothedBps, floorRate);
+                        effectiveEtaRate = 0.65 * overallAvgBps + 0.35 * boundedInst;
+                    }
+
+                    if (effectiveEtaRate > 64.0 && totalBytes > bytesDone) {
+                        const double rawRemSec = static_cast<double>(totalBytes - bytesDone) / effectiveEtaRate;
+                        if (g_app.syncSmoothedEtaSec < 0.0) {
+                            g_app.syncSmoothedEtaSec = rawRemSec;
+                        } else {
+                            const double elapsedSec = (g_app.syncLastEtaTick > 0 && now >= g_app.syncLastEtaTick)
+                                ? static_cast<double>(now - g_app.syncLastEtaTick) / 1000.0
+                                : 1.0;
+                            const double expectedPrev = std::max(0.0, g_app.syncSmoothedEtaSec - elapsedSec);
+                            // Dampen: 80% previous expectation + 20% newly computed
+                            g_app.syncSmoothedEtaSec = 0.80 * expectedPrev + 0.20 * rawRemSec;
+                        }
+                        g_app.syncCachedEtaStr = FormatDurationCompact(static_cast<uint64_t>(g_app.syncSmoothedEtaSec + 0.5));
+                    } else {
+                        g_app.syncCachedEtaStr = L"--";
+                    }
+                    g_app.syncLastEtaTick = now;
+                }
             }
+
+            const std::wstring& etaStr = (!g_app.syncCachedEtaStr.empty()) ? g_app.syncCachedEtaStr : L"--";
 
             int pos = 0;
             int pct = 0;
@@ -4716,7 +4846,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             if (!g_app.cancelSync.load()) {
                 const std::wstring doneStr = FormatBytesCompact(bytesDone);
                 const std::wstring totStr = FormatBytesCompact(totalBytes);
-                const std::wstring rateStr = FormatRateCompact(rateBps);
+                const std::wstring rateStr = FormatRateCompact(displayRateBps);
                 wchar_t sbuf[256]{};
                 swprintf_s(sbuf, tr.statusSyncRateFmt,
                            static_cast<int>(filesDone),

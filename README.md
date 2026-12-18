@@ -51,7 +51,7 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 Open **x64 Native Tools Command Prompt for VS** and run:
 
 ```cmd
-cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib
+cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
 ```
 
 ### Automated Builds, Installer & Upgrades (GitHub Actions)
