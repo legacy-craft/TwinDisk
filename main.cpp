@@ -1,7 +1,7 @@
 // TwinDisk - Native Win32 C++20 Single-Folder Synchronizer (VPN/SMB Optimized)
 // License: GNU General Public License v3.0 (GPLv3)
 // Compile (MSVC x64):
-//   cl.exe /std:c++20 /O2 /W4 /EHsc /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib
+//   cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
 
 #ifndef UNICODE
 #define UNICODE
@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -68,9 +71,14 @@ constexpr wchar_t REG_VAL_RIGHT_DIR[]= L"LastRightDir";
 constexpr wchar_t REG_VAL_PK_SCOL[]  = L"PickerSortCol";
 constexpr wchar_t REG_VAL_PK_SASC[]  = L"PickerSortAsc";
 
-constexpr uint64_t FILETIME_TOLERANCE_2S  = 20000000ULL; // 2 seconds in 100ns units
-constexpr uint64_t NO_BUFFERING_THRESHOLD = 10ULL * 1024ULL * 1024ULL; // 10 MB
-constexpr size_t   COPY_WORKER_THREADS    = 4;
+constexpr uint64_t FILETIME_TOLERANCE_2S     = 20000000ULL; // 2 seconds in 100ns units
+constexpr uint64_t ORPHAN_TMP_MAX_AGE_100NS  = 3600ULL * 10000000ULL; // 1 hour safety window
+constexpr uint64_t LARGE_FILE_THRESHOLD      = 1024ULL * 1024ULL; // 1 MB
+constexpr size_t   COPY_BUF_SMALL_BYTES      = 256ULL * 1024ULL;  // 256 KB
+constexpr size_t   COPY_BUF_LARGE_BYTES      = 1024ULL * 1024ULL; // 1 MB
+constexpr size_t   COPY_WORKER_THREADS_LARGE = 4;
+constexpr size_t   COPY_WORKER_THREADS_MAX   = 6;
+constexpr int      VPN_TRANSIENT_RETRIES     = 3;
 
 constexpr UINT WM_APP_SCAN_DONE     = WM_APP + 1;
 constexpr UINT WM_APP_SYNC_DONE     = WM_APP + 2;
@@ -89,7 +97,6 @@ enum ControlId : int {
     IDC_BTN_COMPARE,
     IDC_CHK_SUBDIRS,
     IDC_CHK_ASYMMETRIC,
-    IDC_GRP_SHOW,
     IDC_BTN_SHOW_L2R,
     IDC_BTN_SHOW_EQ,
     IDC_BTN_SHOW_DIFF,
@@ -97,7 +104,8 @@ enum ControlId : int {
     IDC_BTN_SHOW_DUPS,
     IDC_BTN_SHOW_SINGLES,
     IDC_BTN_SYNC,
-    IDC_BTN_CLOSE,
+    IDC_BTN_PAUSE,
+    IDC_BTN_CANCEL,
     IDC_LBL_EXT,
     IDC_BTN_EXT_ALL,
     IDC_LISTVIEW,
@@ -136,16 +144,7 @@ struct LangStrings {
     const wchar_t* btnCompare;
     const wchar_t* chkSubdirs;
     const wchar_t* chkAsymmetric;
-    const wchar_t* grpShow;
-    const wchar_t* showL2R;
-    const wchar_t* showEq;
-    const wchar_t* showDiff;
-    const wchar_t* showR2L;
-    const wchar_t* showDups;
-    const wchar_t* showSingles;
     const wchar_t* btnSync;
-    const wchar_t* btnClose;
-    const wchar_t* btnCancel;
     const wchar_t* lblExtensions;
     const wchar_t* btnExtAll;
     const wchar_t* btnNoExt;
@@ -191,7 +190,6 @@ struct LangStrings {
     const wchar_t* pkColName;
     const wchar_t* pkColDate;
     const wchar_t* pkColType;
-    const wchar_t* pkParentLabel;
     const wchar_t* pkDriveLocal;
     const wchar_t* pkDriveRemote;
     const wchar_t* pkDriveRemovable;
@@ -204,6 +202,25 @@ struct LangStrings {
     const wchar_t* pkBtnSelect;
     const wchar_t* pkBtnCancel;
     const wchar_t* pkInvalidFolder;
+    // Pause / Resume & Toolbar Tooltips
+    const wchar_t* statusPausedFmt;
+    const wchar_t* overlayPausedFmt;
+    const wchar_t* tipCompare;
+    const wchar_t* tipShowL2R;
+    const wchar_t* tipShowR2L;
+    const wchar_t* tipShowDiff;
+    const wchar_t* tipShowEq;
+    const wchar_t* tipShowDups;
+    const wchar_t* tipShowSingles;
+    const wchar_t* tipSubdirs;
+    const wchar_t* tipAsymmetric;
+    const wchar_t* tipSync;
+    const wchar_t* tipPause;
+    const wchar_t* tipResume;
+    const wchar_t* tipCancel;
+    const wchar_t* tipSwap;
+    const wchar_t* tipBrowseLeft;
+    const wchar_t* tipBrowseRight;
 };
 
 constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable = {{
@@ -214,16 +231,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Compare (F5)",
         L"Subdirs",
         L"Asymmetric",
-        L"Show:",
-        L"L->R",
-        L"Equal",
-        L"Diff",
-        L"R->L",
-        L"Duplicates",
-        L"Singles",
         L"Synchronize",
-        L"Close",
-        L"Cancel",
         L"Extensions:",
         L"All",
         L"No ext.",
@@ -233,7 +241,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Scanning... %.1fs | %zu files (%zu folders)",
         L"Cancelling scan...",
         L"Scan cancelled.",
-        L"Synchronizing (4 parallel threads)...",
+        L"Synchronizing...",
         L"Cancelling synchronization...",
         L"Ready - %zu files in %llu ms (Identical: %zu, Diff: %zu, L only: %zu, R only: %zu) | Visible: %zu | %zu to sync",
         L" [New folder will be created on Sync]",
@@ -262,7 +270,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Name / Drive",
         L"Date Modified",
         L"Type",
-        L"Parent folder",
         L"Local disk",
         L"Network drive (SMB)",
         L"Removable drive",
@@ -274,7 +281,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(select a drive)",
         L"Select folder",
         L"Cancel",
-        L"Please select a valid folder."
+        L"Please select a valid folder.",
+        L"Paused: %d / %d (%s / %s) - Click Resume to continue",
+        L"%d%% \u2022 PAUSED",
+        L"Compare Left and Right folders (F5)",
+        L"Show files to copy Left \u2192 Right",
+        L"Show files to copy Right \u2192 Left",
+        L"Show different files (\u2260)",
+        L"Show identical files (=)",
+        L"Show duplicate files (present on both sides)",
+        L"Show single files (present on one side only)",
+        L"Include subfolders (recursive scan)",
+        L"Asymmetric mode (Mirror: delete orphans on right)",
+        L"Synchronize visible filtered files",
+        L"Pause synchronization",
+        L"Resume synchronization",
+        L"Cancel current operation",
+        L"Swap Left and Right folders",
+        L"Browse Left folder",
+        L"Browse Right folder"
     },
     // FR - Français
     {
@@ -283,16 +308,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Comparer (F5)",
         L"Sous-doss.",
         L"Asym\u00E9trique",
-        L"Afficher :",
-        L"G->D",
-        L"\u00C9gaux",
-        L"Diff.",
-        L"D->G",
-        L"Doublons",
-        L"Uniques",
         L"Synchroniser",
-        L"Fermer",
-        L"Annuler",
         L"Extensions :",
         L"Toutes",
         L"Sans ext.",
@@ -302,7 +318,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Analyse... %.1fs | %zu fichiers (%zu dossiers)",
         L"Annulation de l'analyse...",
         L"Analyse annul\u00E9e.",
-        L"Synchronisation en cours (4 threads parall\u00E8les)...",
+        L"Synchronisation en cours...",
         L"Annulation de la synchronisation...",
         L"Pr\u00EAt - %zu fichiers en %llu ms (\u00C9gaux : %zu, Diff. : %zu, G seul : %zu, D seul : %zu) | Visibles : %zu | %zu s\u00E9lectionn\u00E9s",
         L" [Nouveau dossier cr\u00E9\u00E9 \u00E0 la synchro]",
@@ -331,7 +347,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Nom / Lecteur",
         L"Modifi\u00E9 le",
         L"Type",
-        L"Dossier parent",
         L"Disque local",
         L"Lecteur r\u00E9seau (SMB)",
         L"Lecteur amovible",
@@ -343,7 +358,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(s\u00E9lectionnez un lecteur)",
         L"S\u00E9lectionner",
         L"Annuler",
-        L"Veuillez s\u00E9lectionner un dossier valide."
+        L"Veuillez s\u00E9lectionner un dossier valide.",
+        L"En pause : %d / %d (%s / %s) - Cliquez sur Reprendre pour continuer",
+        L"%d%% \u2022 PAUSE",
+        L"Comparer les dossiers Gauche et Droite (F5)",
+        L"Afficher les fichiers \u00E0 copier \u00E0 droite (G \u2192 D)",
+        L"Afficher les fichiers \u00E0 copier \u00E0 gauche (D \u2192 G)",
+        L"Afficher les fichiers diff\u00E9rents (\u2260)",
+        L"Afficher les fichiers identiques (=)",
+        L"Afficher les doublons (pr\u00E9sents des deux c\u00F4t\u00E9s)",
+        L"Afficher les fichiers uniques (d'un seul c\u00F4t\u00E9)",
+        L"Inclure les sous-dossiers (analyse r\u00E9cursive)",
+        L"Mode asym\u00E9trique (Miroir : supprime les orphelins \u00E0 droite)",
+        L"Synchroniser les fichiers visibles filtr\u00E9s",
+        L"Mettre en pause la synchronisation",
+        L"Reprendre la synchronisation",
+        L"Annuler l'op\u00E9ration en cours",
+        L"Inverser les dossiers Gauche et Droite",
+        L"Parcourir le dossier Gauche",
+        L"Parcourir le dossier Droite"
     },
     // IT - Italiano
     {
@@ -352,16 +385,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Confronta (F5)",
         L"Sottocartelle",
         L"Asimmetrico",
-        L"Mostra:",
-        L"Sx->Dx",
-        L"Identici",
-        L"Diversi",
-        L"Dx->Sx",
-        L"Duplicati",
-        L"Singoli",
         L"Sincronizza",
-        L"Chiudi",
-        L"Annulla",
         L"Estensioni:",
         L"Tutte",
         L"Senza est.",
@@ -371,7 +395,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Scansione... %.1fs | %zu file (%zu cartelle)",
         L"Annullamento scansione...",
         L"Scansione annullata.",
-        L"Sincronizzazione in corso (4 thread paralleli)...",
+        L"Sincronizzazione in corso...",
         L"Annullamento sincronizzazione in corso...",
         L"Pronto - %zu file in %llu ms (Identici: %zu, Diversi: %zu, Solo Sx: %zu, Solo Dx: %zu) | Visibili: %zu | %zu da sincronizzare",
         L" [Nuova cartella creata al Sync]",
@@ -400,7 +424,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Nome / Unit\u00E0",
         L"Data modifica",
         L"Tipo",
-        L"Cartella superiore",
         L"Disco locale",
         L"Unit\u00E0 di rete (SMB)",
         L"Unit\u00E0 rimovibile",
@@ -412,7 +435,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(seleziona un'unit\u00E0)",
         L"Seleziona cartella",
         L"Annulla",
-        L"Seleziona una cartella valida."
+        L"Seleziona una cartella valida.",
+        L"In pausa: %d / %d (%s / %s) - Premi Riprendi per continuare",
+        L"%d%% \u2022 PAUSA",
+        L"Confronta le cartelle Sinistra e Destra (F5)",
+        L"Mostra file da copiare a destra (Sx \u2192 Dx)",
+        L"Mostra file da copiare a sinistra (Dx \u2192 Sx)",
+        L"Mostra file diversi (\u2260)",
+        L"Mostra file identici (=)",
+        L"Mostra duplicati (presenti su entrambi i lati)",
+        L"Mostra file singoli (presenti solo da un lato)",
+        L"Includi sottocartelle (scansione ricorsiva)",
+        L"Modalit\u00E0 asimmetrica (Mirror: elimina orfani a destra)",
+        L"Sincronizza i file visibili filtrati",
+        L"Metti in pausa la sincronizzazione",
+        L"Riprendi la sincronizzazione",
+        L"Annulla l'operazione in corso",
+        L"Scambia le cartelle Sinistra e Destra",
+        L"Sfoglia cartella Sinistra",
+        L"Sfoglia cartella Destra"
     },
     // ES - Español
     {
@@ -421,16 +462,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Comparar (F5)",
         L"Subcarpetas",
         L"Asim\u00E9trico",
-        L"Mostrar:",
-        L"Iz->De",
-        L"Iguales",
-        L"Dif.",
-        L"De->Iz",
-        L"Duplicados",
-        L"Únicos",
         L"Sincronizar",
-        L"Cerrar",
-        L"Cancelar",
         L"Extensiones:",
         L"Todas",
         L"Sin ext.",
@@ -440,7 +472,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Escaneando... %.1fs | %zu archivos (%zu carpetas)",
         L"Cancelando escaneo...",
         L"Escaneo cancelado.",
-        L"Sincronizando (4 hilos en paralelo)...",
+        L"Sincronizando...",
         L"Cancelando sincronizaci\u00F3n...",
         L"Listo - %zu archivos en %llu ms (Iguales: %zu, Dif.: %zu, Izq.: %zu, Der.: %zu) | Visibles: %zu | %zu selec.",
         L" [Nueva carpeta creada al sincronizar]",
@@ -469,7 +501,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Nombre / Unidad",
         L"Fecha modif.",
         L"Tipo",
-        L"Carpeta superior",
         L"Disco local",
         L"Unidad de red (SMB)",
         L"Unidad extra\u00EDble",
@@ -481,7 +512,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(seleccione una unidad)",
         L"Seleccionar carpeta",
         L"Cancelar",
-        L"Seleccione una carpeta v\u00E1lida."
+        L"Seleccione una carpeta v\u00E1lida.",
+        L"En pausa: %d / %d (%s / %s) - Pulse Reanudar para continuar",
+        L"%d%% \u2022 PAUSA",
+        L"Comparar las carpetas Izquierda y Derecha (F5)",
+        L"Mostrar archivos para copiar a la derecha (Iz \u2192 De)",
+        L"Mostrar archivos para copiar a la izquierda (De \u2192 Iz)",
+        L"Mostrar archivos diferentes (\u2260)",
+        L"Mostrar archivos id\u00E9nticos (=)",
+        L"Mostrar duplicados (presentes en ambos lados)",
+        L"Mostrar archivos \u00FAnicos (presentes solo en un lado)",
+        L"Incluir subcarpetas (escaneo recursivo)",
+        L"Modo asim\u00E9trico (Espejo: elimina hu\u00E9rfanos a la derecha)",
+        L"Sincronizar archivos visibles filtrados",
+        L"Pausar sincronizaci\u00F3n",
+        L"Reanudar sincronizaci\u00F3n",
+        L"Cancelar operaci\u00F3n actual",
+        L"Intercambiar carpetas Izquierda y Derecha",
+        L"Explorar carpeta Izquierda",
+        L"Explorar carpeta Derecha"
     },
     // DE - Deutsch
     {
@@ -490,16 +539,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Vergleichen (F5)",
         L"Unterordner",
         L"Asymmetrisch",
-        L"Anzeigen:",
-        L"L->R",
-        L"Gleich",
-        L"Ungl.",
-        L"R->L",
-        L"Duplikate",
-        L"Einzelne",
         L"Synchronisieren",
-        L"Schlie\u00DFen",
-        L"Abbrechen",
         L"Erweiterungen:",
         L"Alle",
         L"Ohne Erw.",
@@ -509,7 +549,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Scannen... %.1fs | %zu Dateien (%zu Ordner)",
         L"Scan wird abgebrochen...",
         L"Scan abgebrochen.",
-        L"Synchronisierung l\u00E4uft (4 parallele Threads)...",
+        L"Synchronisierung l\u00E4uft...",
         L"Synchronisierung wird abgebrochen...",
         L"Bereit - %zu Dateien in %llu ms (Gleich: %zu, Ungl.: %zu, Nur L: %zu, Nur R: %zu) | Sichtbar: %zu | %zu gew.",
         L" [Neuer Ordner wird beim Sync erstellt]",
@@ -538,7 +578,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Name / Laufwerk",
         L"\u00C4nderungsdatum",
         L"Typ",
-        L"\u00DCbergeordneter Ordner",
         L"Lokaler Datentr\u00E4ger",
         L"Netzlaufwerk (SMB)",
         L"Wechseldatentr\u00E4ger",
@@ -550,7 +589,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(Laufwerk w\u00E4hlen)",
         L"Ordner w\u00E4hlen",
         L"Abbrechen",
-        L"Bitte w\u00E4hlen Sie einen g\u00FCltigen Ordner."
+        L"Bitte w\u00E4hlen Sie einen g\u00FCltigen Ordner.",
+        L"Pausiert: %d / %d (%s / %s) - Zum Fortsetzen klicken",
+        L"%d%% \u2022 PAUSE",
+        L"Linken und rechten Ordner vergleichen (F5)",
+        L"Nach rechts zu kopierende Dateien anzeigen (L \u2192 R)",
+        L"Nach links zu kopierende Dateien anzeigen (R \u2192 L)",
+        L"Unterschiedliche Dateien anzeigen (\u2260)",
+        L"Identische Dateien anzeigen (=)",
+        L"Duplikate anzeigen (auf beiden Seiten vorhanden)",
+        L"Einzelne Dateien anzeigen (nur auf einer Seite)",
+        L"Unterordner einbeziehen (rekursiv)",
+        L"Asymmetrischer Modus (Spiegeln: verwaiste rechts l\u00F6schen)",
+        L"Sichtbare gefilterte Dateien synchronisieren",
+        L"Synchronisierung pausieren",
+        L"Synchronisierung fortsetzen",
+        L"Aktuellen Vorgang abbrechen",
+        L"Linken und rechten Ordner tauschen",
+        L"Linken Ordner durchsuchen",
+        L"Rechten Ordner durchsuchen"
     },
     // SV - Svenska
     {
@@ -559,16 +616,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"J\u00E4mf\u00F6r (F5)",
         L"Undermappar",
         L"Asymmetrisk",
-        L"Visa:",
-        L"V->H",
-        L"Lika",
-        L"Olika",
-        L"H->V",
-        L"Dubbletter",
-        L"Ensamma",
         L"Synkronisera",
-        L"St\u00E4ng",
-        L"Avbryt",
         L"Fil\u00E4ndelser:",
         L"Alla",
         L"Utan \u00E4nd.",
@@ -578,7 +626,7 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Skannar... %.1fs | %zu filer (%zu mappar)",
         L"Avbryter skanning...",
         L"Skanning avbruten.",
-        L"Synkroniserar (4 parallella tr\u00E5dar)...",
+        L"Synkroniserar...",
         L"Avbryter synkronisering...",
         L"Redo - %zu filer p\u00E5 %llu ms (Lika: %zu, Olika: %zu, Endast V: %zu, Endast H: %zu) | Synliga: %zu | %zu valda",
         L" [Ny mapp skapas vid synkronisering]",
@@ -607,7 +655,6 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"Namn / Enhet",
         L"\u00C4ndrad",
         L"Typ",
-        L"\u00D6verordnad mapp",
         L"Lokal disk",
         L"N\u00E4tverksenhet (SMB)",
         L"Flyttbar enhet",
@@ -619,7 +666,25 @@ constexpr std::array<LangStrings, static_cast<size_t>(Lang::COUNT)> kLangTable =
         L"(v\u00E4lj en enhet)",
         L"V\u00E4lj mapp",
         L"Avbryt",
-        L"V\u00E4lj en giltig mapp."
+        L"V\u00E4lj en giltig mapp.",
+        L"Pausad: %d / %d (%s / %s) - Klicka Forts\u00E4tt f\u00F6r att \u00E5teruppta",
+        L"%d%% \u2022 PAUS",
+        L"J\u00E4mf\u00F6r v\u00E4nster och h\u00F6ger mapp (F5)",
+        L"Visa filer att kopiera till h\u00F6ger (V \u2192 H)",
+        L"Visa filer att kopiera till v\u00E4nster (H \u2192 V)",
+        L"Visa olika filer (\u2260)",
+        L"Visa identiska filer (=)",
+        L"Visa dubbletter (finns p\u00E5 b\u00E5da sidor)",
+        L"Visa ensamma filer (finns bara p\u00E5 en sida)",
+        L"Inkludera undermappar (rekursiv skanning)",
+        L"Asymmetriskt l\u00E4ge (Spegla: ta bort p\u00E5 h\u00F6ger sida)",
+        L"Synkronisera synliga filtrerade filer",
+        L"Pausa synkronisering",
+        L"Forts\u00E4tt synkronisering",
+        L"Avbryt p\u00E5g\u00E5ende \u00E5tg\u00E4rd",
+        L"Byt plats p\u00E5 v\u00E4nster och h\u00F6ger mapp",
+        L"Bl\u00E4ddra i v\u00E4nster mapp",
+        L"Bl\u00E4ddra i h\u00F6ger mapp"
     }
 }};
 
@@ -745,7 +810,7 @@ std::wstring ToWin32LongPath(const std::wstring& path) {
         std::wstring root = path.substr(0, 2) + L"\\";
         const UINT drvType = GetDriveTypeW(root.c_str());
         if (drvType == DRIVE_REMOTE) {
-            if (path.size() >= 250) {
+            if (path.size() >= 235) {
                 wchar_t uncBuf[MAX_PATH * 2]{};
                 DWORD uncSize = static_cast<DWORD>(_countof(uncBuf));
                 wchar_t drv[3] = { path[0], L':', L'\0' };
@@ -973,6 +1038,7 @@ struct FileEntry {
     std::wstring name;
     std::wstring ext;
     uint64_t     size = 0;
+    bool         isReadOnly = false;
     FILETIME     ftCreate{};
     FILETIME     ftAccess{};
     FILETIME     ftWrite{};
@@ -1001,6 +1067,8 @@ struct CompareItem {
     std::wstring ext;
     bool         hasLeft  = false;
     bool         hasRight = false;
+    bool         leftReadOnly  = false;
+    bool         rightReadOnly = false;
     uint64_t     leftSize  = 0;
     uint64_t     rightSize = 0;
     FILETIME     leftCreate{};
@@ -1049,6 +1117,8 @@ struct SyncTask {
     std::wstring srcPath;
     std::wstring dstPath;
     uint64_t     size = 0;
+    bool         dstExists = false;
+    bool         dstReadOnly = false;
     FILETIME     ftCreate{};
     FILETIME     ftAccess{};
     FILETIME     ftWrite{};
@@ -1096,11 +1166,10 @@ struct AppState {
     RECT rcEditLeftBox{};
     RECT rcEditRightBox{};
 
-    // Row 2 Controls
+    // Row 2 Controls (Single-row GNOME-style icon toolbar)
     HWND hBtnCompare = nullptr;
     HWND hChkSubdirs = nullptr;
     HWND hChkAsymmetric = nullptr;
-    HWND hGrpShow = nullptr;
     HWND hBtnShowL2R = nullptr;
     HWND hBtnShowEq = nullptr;
     HWND hBtnShowDiff = nullptr;
@@ -1108,7 +1177,12 @@ struct AppState {
     HWND hBtnShowDups = nullptr;
     HWND hBtnShowSingles = nullptr;
     HWND hBtnSync = nullptr;
-    HWND hBtnClose = nullptr;
+    HWND hBtnPause = nullptr;
+    HWND hBtnCancel = nullptr;
+    HWND hToolTip = nullptr;
+    std::array<int, 5> toolbarDividerX{};
+    int toolbarDividerTop = 0;
+    int toolbarDividerBottom = 0;
 
     // Filter / Toggle States (owner-drawn)
     bool optSubdirs = false;
@@ -1162,24 +1236,29 @@ struct AppState {
     bool                  scanMarqueeActive = false;
     int                   scanMarqueePos = 0;
 
-    std::atomic<bool>     isSyncing{false};
-    std::atomic<bool>     cancelSync{false};
-    std::atomic<uint64_t> syncTotalBytes{0};
-    std::atomic<uint64_t> syncBytesDone{0};
-    std::atomic<size_t>   syncFilesDone{0};
-    size_t                syncFilesTotal = 0;
-    ULONGLONG             syncStartTick = 0;
-    ULONGLONG             syncLastTick = 0;
-    uint64_t              syncLastBytes = 0;
-    double                syncSmoothedBps = 0.0;
-    double                syncSmoothedEtaSec = -1.0;
-    ULONGLONG             syncLastEtaTick = 0;
-    std::wstring          syncCachedEtaStr;
-    std::wstring          progressOverlayText;
+    std::atomic<bool>       isClosing{false};
+    std::atomic<bool>       isSyncing{false};
+    std::atomic<bool>       isPaused{false};
+    std::atomic<bool>       cancelSync{false};
+    std::mutex              syncPauseMutex;
+    std::condition_variable syncPauseCv;
+    ULONGLONG               syncPauseStartTick = 0;
+    std::atomic<uint64_t>   syncTotalBytes{0};
+    std::atomic<uint64_t>   syncBytesDone{0};
+    std::atomic<size_t>     syncFilesDone{0};
+    size_t                  syncFilesTotal = 0;
+    ULONGLONG               syncStartTick = 0;
+    ULONGLONG               syncLastTick = 0;
+    uint64_t                syncLastBytes = 0;
+    double                  syncSmoothedBps = 0.0;
+    double                  syncSmoothedEtaSec = -1.0;
+    ULONGLONG               syncLastEtaTick = 0;
+    std::wstring            syncCachedEtaStr;
+    std::wstring            progressOverlayText;
 
-    std::thread           workerThread;
-    std::mutex            syncSummaryMutex;
-    SyncSummary           lastSyncSummary;
+    std::thread             workerThread;
+    std::mutex              syncSummaryMutex;
+    SyncSummary             lastSyncSummary;
 };
 
 AppState g_app;
@@ -1315,12 +1394,19 @@ constexpr COLORREF LIGHT_TEXT_COLOR    = RGB(27, 27, 32);
 constexpr COLORREF LIGHT_MUTED_TEXT    = RGB(104, 108, 118);
 constexpr COLORREF LIGHT_SEL_COLOR     = RGB(204, 228, 247);
 
-constexpr COLORREF ACCENT_BLUE         = RGB(0, 120, 212);
-constexpr COLORREF ACCENT_BLUE_HOVER   = RGB(24, 134, 220);
-constexpr COLORREF ACCENT_GREEN        = RGB(16, 124, 16);
-constexpr COLORREF ACCENT_GREEN_HOVER  = RGB(22, 142, 22);
-constexpr COLORREF ACCENT_RED          = RGB(196, 43, 28);
-constexpr COLORREF ACCENT_RED_HOVER    = RGB(214, 56, 40);
+constexpr COLORREF ACCENT_BLUE         = RGB(37, 99, 235);   // #2563EB
+constexpr COLORREF ACCENT_BLUE_HOVER   = RGB(59, 130, 246);  // #3B82F6
+constexpr COLORREF ACCENT_BLUE_PRESS   = RGB(29, 78, 216);   // #1D4ED8
+constexpr COLORREF ACCENT_BLUE_BORDER  = RGB(96, 165, 250);  // #60A5FA
+constexpr COLORREF ACCENT_GREEN        = RGB(22, 163, 74);   // #16A34A
+constexpr COLORREF ACCENT_GREEN_HOVER  = RGB(34, 197, 94);   // #22C55E
+constexpr COLORREF ACCENT_GREEN_PRESS  = RGB(21, 128, 61);   // #15803D
+constexpr COLORREF ACCENT_AMBER        = RGB(217, 119, 6);   // #D97706
+constexpr COLORREF ACCENT_AMBER_HOVER  = RGB(245, 158, 11);  // #F59E0B
+constexpr COLORREF ACCENT_AMBER_PRESS  = RGB(180, 83, 9);    // #B45309
+constexpr COLORREF ACCENT_RED          = RGB(220, 38, 38);   // #DC2626
+constexpr COLORREF ACCENT_RED_HOVER    = RGB(239, 68, 68);   // #EF4444
+constexpr COLORREF ACCENT_RED_PRESS    = RGB(185, 28, 28);   // #B91C1C
 
 bool IsWindowsDarkModeEnabled() {
     HKEY hKey = nullptr;
@@ -1515,64 +1601,25 @@ LRESULT CALLBACK OwnerButtonSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
     return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
-LRESULT CALLBACK GroupBoxSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
-    (void)uIdSubclass;
-    if (uMsg == WM_ERASEBKGND) {
-        return 1;
-    }
-    if (uMsg == WM_PAINT) {
-        PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
+void AddToolTip(HWND hTip, HWND hCtrl, const wchar_t* text) {
+    if (!hTip || !hCtrl || !text) return;
+    TTTOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = GetParent(hCtrl);
+    ti.uId = reinterpret_cast<UINT_PTR>(hCtrl);
+    ti.lpszText = const_cast<LPWSTR>(text);
+    SendMessageW(hTip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+}
 
-        const bool dark = g_app.darkMode;
-        const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
-        const COLORREF cardBg = dark ? DARK_SURFACE_COLOR : RGB(249, 250, 252);
-        const COLORREF borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
-        const COLORREF txtCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
-
-        HBRUSH brParent = CreateSolidBrush(parentBg);
-        FillRect(hdc, &rc, brParent);
-        DeleteObject(brParent);
-
-        RECT cardRc = rc;
-        cardRc.top += ScaleDpi(7);
-        HBRUSH brCard = CreateSolidBrush(cardBg);
-        HPEN penCard = CreatePen(PS_SOLID, 1, borderCol);
-        HGDIOBJ oldBr = SelectObject(hdc, brCard);
-        HGDIOBJ oldPen = SelectObject(hdc, penCard);
-        const int radius = ScaleDpi(6);
-        RoundRect(hdc, cardRc.left, cardRc.top, cardRc.right, cardRc.bottom, radius, radius);
-        SelectObject(hdc, oldBr);
-        SelectObject(hdc, oldPen);
-        DeleteObject(brCard);
-        DeleteObject(penCard);
-
-        const std::wstring title = GetWindowTextStr(hwnd);
-        if (!title.empty()) {
-            HGDIOBJ oldFont = SelectObject(hdc, g_app.hFontBold ? g_app.hFontBold : g_app.hFont);
-            SIZE sz{};
-            GetTextExtentPoint32W(hdc, title.c_str(), static_cast<int>(title.size()), &sz);
-            RECT lblRc{
-                rc.left + ScaleDpi(10),
-                rc.top,
-                rc.left + ScaleDpi(18) + sz.cx,
-                rc.top + ScaleDpi(15)
-            };
-            HBRUSH brLbl = CreateSolidBrush(parentBg);
-            FillRect(hdc, &lblRc, brLbl);
-            DeleteObject(brLbl);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, txtCol);
-            DrawTextW(hdc, title.c_str(), -1, &lblRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-            SelectObject(hdc, oldFont);
-        }
-
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+void UpdateToolTipText(HWND hTip, HWND hCtrl, const wchar_t* text) {
+    if (!hTip || !hCtrl || !text) return;
+    TTTOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.hwnd = GetParent(hCtrl);
+    ti.uId = reinterpret_cast<UINT_PTR>(hCtrl);
+    ti.lpszText = const_cast<LPWSTR>(text);
+    SendMessageW(hTip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
 }
 
 void PaintInputBoxFrame(HDC hdc, const RECT& rc, HWND hEdit) {
@@ -1648,7 +1695,7 @@ LRESULT CALLBACK ProgressSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
         }
 
         if (hasFill) {
-            HBRUSH brFill = CreateSolidBrush(ACCENT_BLUE);
+            HBRUSH brFill = CreateSolidBrush(g_app.isPaused.load() ? ACCENT_AMBER : ACCENT_BLUE);
             FillRect(hdc, &fillRc, brFill);
             DeleteObject(brFill);
         }
@@ -1858,6 +1905,7 @@ void HandleTabAutoCompleteResult(HWND targetEdit, std::vector<std::wstring> item
 }
 
 void TriggerAsyncAutoComplete(HWND editHwnd, bool tabTriggered = false) {
+    if (g_app.isClosing.load(std::memory_order_relaxed)) return;
     const std::wstring text = GetWindowTextStr(editHwnd);
     const uint64_t gen = g_app.acGen.fetch_add(1, std::memory_order_relaxed) + 1;
     HWND notifyWnd = g_app.hMain;
@@ -1867,8 +1915,11 @@ void TriggerAsyncAutoComplete(HWND editHwnd, bool tabTriggered = false) {
         res->generation = gen;
         res->tabTriggered = tabTriggered;
         res->suggestions = QueryDirectorySuggestions(text);
-        if (IsWindow(notifyWnd)) {
-            PostMessageW(notifyWnd, WM_APP_AC_RESULTS, 0, reinterpret_cast<LPARAM>(res.release()));
+        if (!g_app.isClosing.load(std::memory_order_relaxed) && IsWindow(notifyWnd)) {
+            AutoCompleteResult* raw = res.release();
+            if (!PostMessageW(notifyWnd, WM_APP_AC_RESULTS, 0, reinterpret_cast<LPARAM>(raw))) {
+                delete raw;
+            }
         }
     }).detach();
 }
@@ -1894,6 +1945,22 @@ bool IsTwinDiskTempFile(const wchar_t* fileName) {
     return len > 8 && _wcsnicmp(fileName, L"~td_", 4) == 0 && _wcsicmp(fileName + len - 4, L".tmp") == 0;
 }
 
+bool IsStaleOrphanTempFile(const WIN32_FIND_DATAW& fd, uint64_t nowFt) {
+    if (!IsTwinDiskTempFile(fd.cFileName)) return false;
+    const uint64_t writeFt = FileTimeToUInt64(fd.ftLastWriteTime);
+    return nowFt > writeFt && (nowFt - writeFt) >= ORPHAN_TMP_MAX_AGE_100NS;
+}
+
+void CleanupOrphanTempFiles(const std::vector<std::wstring>& orphans, const std::atomic<bool>& cancelFlag) {
+    for (const std::wstring& path : orphans) {
+        if (cancelFlag.load(std::memory_order_relaxed) || g_app.isClosing.load(std::memory_order_relaxed)) {
+            break;
+        }
+        const std::wstring lp = ToWin32LongPath(path);
+        DeleteFileW(lp.c_str());
+    }
+}
+
 bool ScanDirectoryTree(
     const std::wstring& rootDir,
     bool recursive,
@@ -1902,13 +1969,19 @@ bool ScanDirectoryTree(
     std::atomic<size_t>& filesScanned,
     std::atomic<size_t>& dirsScanned,
     std::vector<FileEntry>& outFiles,
+    std::vector<std::wstring>& outOrphans,
     std::wstring& outError,
     bool& outMissing,
     bool& outCancelled)
 {
     outFiles.clear();
+    outOrphans.clear();
     outMissing = false;
     outCancelled = false;
+
+    FILETIME nowFileTime{};
+    GetSystemTimeAsFileTime(&nowFileTime);
+    const uint64_t nowFt = FileTimeToUInt64(nowFileTime);
 
     if (!DirectoryExistsWin32(rootDir)) {
         outMissing = true;
@@ -1995,6 +2068,9 @@ bool ScanDirectoryTree(
             }
 
             if (IsTwinDiskTempFile(fd.cFileName)) {
+                if (IsStaleOrphanTempFile(fd, nowFt)) {
+                    outOrphans.push_back(JoinPath(fullDir, fd.cFileName));
+                }
                 continue;
             }
 
@@ -2002,6 +2078,7 @@ bool ScanDirectoryTree(
             entry.name = relDir.empty() ? std::wstring(fd.cFileName) : (relDir + L"\\" + fd.cFileName);
             entry.ext = ExtractExtensionLower(fd.cFileName);
             entry.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | static_cast<uint64_t>(fd.nFileSizeLow);
+            entry.isReadOnly = (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
             entry.ftCreate = fd.ftCreationTime;
             entry.ftAccess = fd.ftLastAccessTime;
             entry.ftWrite = fd.ftLastWriteTime;
@@ -2063,6 +2140,8 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
 
     std::vector<FileEntry> leftFiles;
     std::vector<FileEntry> rightFiles;
+    std::vector<std::wstring> leftOrphans;
+    std::vector<std::wstring> rightOrphans;
     std::wstring leftErr, rightErr;
     bool leftOk = false, rightOk = false;
     bool leftMissing = false, rightMissing = false;
@@ -2071,12 +2150,12 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
     std::thread tLeft([&]() {
         leftOk = ScanDirectoryTree(leftDir, recursive, tr, g_app.cancelScan,
                                    g_app.scanFilesCount, g_app.scanDirsCount,
-                                   leftFiles, leftErr, leftMissing, leftCancelled);
+                                   leftFiles, leftOrphans, leftErr, leftMissing, leftCancelled);
     });
     std::thread tRight([&]() {
         rightOk = ScanDirectoryTree(rightDir, recursive, tr, g_app.cancelScan,
                                     g_app.scanFilesCount, g_app.scanDirsCount,
-                                    rightFiles, rightErr, rightMissing, rightCancelled);
+                                    rightFiles, rightOrphans, rightErr, rightMissing, rightCancelled);
     });
     tLeft.join();
     tRight.join();
@@ -2086,6 +2165,13 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
         result->cancelled = true;
         result->elapsedMs = GetTickCount64() - t0;
         return result;
+    }
+
+    if (!leftOrphans.empty()) {
+        CleanupOrphanTempFiles(leftOrphans, g_app.cancelScan);
+    }
+    if (!rightOrphans.empty()) {
+        CleanupOrphanTempFiles(rightOrphans, g_app.cancelScan);
     }
 
     // Allow comparing if one side is an uncreated destination folder whose root drive/share is reachable
@@ -2115,6 +2201,7 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
         item.leftName = f.name;
         item.ext = f.ext;
         item.hasLeft = true;
+        item.leftReadOnly = f.isReadOnly;
         item.leftSize = f.size;
         item.leftCreate = f.ftCreate;
         item.leftAccess = f.ftAccess;
@@ -2133,6 +2220,7 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
         item.rightName = f.name;
         item.ext = f.ext;
         item.hasRight = true;
+        item.rightReadOnly = f.isReadOnly;
         item.rightSize = f.size;
         item.rightCreate = f.ftCreate;
         item.rightAccess = f.ftAccess;
@@ -2153,6 +2241,8 @@ std::unique_ptr<ScanResult> ExecuteParallelScanAndCompare(
         item.ext = l.ext;
         item.hasLeft = true;
         item.hasRight = true;
+        item.leftReadOnly = l.isReadOnly;
+        item.rightReadOnly = r.isReadOnly;
         item.leftSize = l.size;
         item.rightSize = r.size;
         item.leftCreate = l.ftCreate;
@@ -3347,14 +3437,14 @@ void RecomputeAsymmetricActions() {
     UpdateStatusLabel();
 }
 
-int MeasureButtonWidth(const std::wstring& text, int minW) {
+int MeasureButtonWidth(const std::wstring& text, int minW, bool useBold = false, int extraPad = 0) {
     HDC hdc = GetDC(g_app.hMain);
-    HGDIOBJ oldFont = SelectObject(hdc, g_app.hFont);
+    HGDIOBJ oldFont = SelectObject(hdc, (useBold && g_app.hFontBold) ? g_app.hFontBold : g_app.hFont);
     SIZE sz{};
     GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
     SelectObject(hdc, oldFont);
     ReleaseDC(g_app.hMain, hdc);
-    return std::max(minW, static_cast<int>(sz.cx) + ScaleDpi(16));
+    return std::max(minW, static_cast<int>(sz.cx) + ScaleDpi(16) + extraPad);
 }
 
 void LayoutControls() {
@@ -3400,59 +3490,64 @@ void LayoutControls() {
     x += rightEditW + gap;
     MoveWindow(g_app.hBtnBrowseRight, x, row1Y, browseW, row1H, TRUE);
 
-    // Row 2: Compact 62px bar with Compare + Subdirs + Asymmetric on left, horizontal Show group in center, Sync/Close on right
-    // Row 2: Left: [Compare (F5)], Center: [Mostra:] 3 cols x 2 rows, Right: [Options] + [Sync / Close]
+    // Row 2: Single-row 38px GNOME-style icon toolbar
+    // [Compare (F5)] | [L->R R->L] | [Diff Eq] | [Dups Singles] | [Subdirs Asym]   |   [Sync Pause Cancel]
     const int row2Y = row1Y + row1H + ScaleDpi(8);
-    const int row2H = ScaleDpi(62);
+    const int row2H = ScaleDpi(38);
+    const int sqW = ScaleDpi(38);
+    const int pairGap = ScaleDpi(4);
+    const int grpGap = ScaleDpi(14);
+    const int iconTextPad = ScaleDpi(26);
 
-    const int cmpW = ScaleDpi(136);
-    const int chkColW = ScaleDpi(116);
-    const int actW = ScaleDpi(118);
-    const int rightTotalW = chkColW + gap + actW;
-    const int rightX = w - pad - rightTotalW;
+    const int cmpW = MeasureButtonWidth(Tr().btnCompare, ScaleDpi(126), true, iconTextPad);
+    const int syncW = MeasureButtonWidth(Tr().btnSync, ScaleDpi(114), true, iconTextPad);
 
-    // Compare button: prominent on the left
-    MoveWindow(g_app.hBtnCompare, pad, row2Y + ScaleDpi(2), cmpW, ScaleDpi(58), TRUE);
+    int tx = pad;
+    MoveWindow(g_app.hBtnCompare, tx, row2Y, cmpW, row2H, TRUE);
+    tx += cmpW;
+    g_app.toolbarDividerX[0] = tx + grpGap / 2;
+    tx += grpGap;
 
-    // Right side: Checkboxes column + Action buttons column
-    const int chkX = rightX;
-    MoveWindow(g_app.hChkSubdirs, chkX, row2Y + ScaleDpi(3), chkColW, ScaleDpi(27), TRUE);
-    MoveWindow(g_app.hChkAsymmetric, chkX, row2Y + ScaleDpi(32), chkColW, ScaleDpi(27), TRUE);
+    MoveWindow(g_app.hBtnShowL2R, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW + pairGap;
+    MoveWindow(g_app.hBtnShowR2L, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW;
+    g_app.toolbarDividerX[1] = tx + grpGap / 2;
+    tx += grpGap;
 
-    const int actX = chkX + chkColW + gap;
-    MoveWindow(g_app.hBtnSync, actX, row2Y + ScaleDpi(2), actW, ScaleDpi(28), TRUE);
-    MoveWindow(g_app.hBtnClose, actX, row2Y + ScaleDpi(32), actW, ScaleDpi(28), TRUE);
+    MoveWindow(g_app.hBtnShowDiff, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW + pairGap;
+    MoveWindow(g_app.hBtnShowEq, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW;
+    g_app.toolbarDividerX[2] = tx + grpGap / 2;
+    tx += grpGap;
 
-    // Center: Mostra: group box with 3 columns x 2 rows of buttons
-    const int grpX = pad + cmpW + ScaleDpi(10);
-    const int grpW = std::max(ScaleDpi(290), rightX - grpX - ScaleDpi(10));
-    MoveWindow(g_app.hGrpShow, grpX, row2Y, grpW, row2H, TRUE);
+    MoveWindow(g_app.hBtnShowDups, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW + pairGap;
+    MoveWindow(g_app.hBtnShowSingles, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW;
+    g_app.toolbarDividerX[3] = tx + grpGap / 2;
+    tx += grpGap;
 
-    const int innerPad = ScaleDpi(10);
-    const int btnTop1 = row2Y + ScaleDpi(18);
-    const int btnTop2 = btnTop1 + ScaleDpi(19) + ScaleDpi(3);
-    const int btnH = ScaleDpi(19);
+    MoveWindow(g_app.hChkSubdirs, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW + pairGap;
+    MoveWindow(g_app.hChkAsymmetric, tx, row2Y, sqW, row2H, TRUE);
+    tx += sqW;
 
-    const int availW = std::max(ScaleDpi(180), grpW - innerPad * 2);
-    const int colW = std::max(ScaleDpi(55), (availW - gap * 2) / 3);
+    const int rightGroupW = syncW + pairGap + sqW + pairGap + sqW;
+    const int rightX = std::max(tx + grpGap, w - pad - rightGroupW);
+    g_app.toolbarDividerX[4] = rightX - grpGap / 2;
 
-    // Column 1 (Direction): Top = L->R, Bottom = R->L
-    const int c1X = grpX + innerPad;
-    MoveWindow(g_app.hBtnShowL2R, c1X, btnTop1, colW, btnH, TRUE);
-    MoveWindow(g_app.hBtnShowR2L, c1X, btnTop2, colW, btnH, TRUE);
+    MoveWindow(g_app.hBtnSync, rightX, row2Y, syncW, row2H, TRUE);
+    MoveWindow(g_app.hBtnPause, rightX + syncW + pairGap, row2Y, sqW, row2H, TRUE);
+    MoveWindow(g_app.hBtnCancel, rightX + syncW + pairGap + sqW + pairGap, row2Y, sqW, row2H, TRUE);
 
-    // Column 2 (Content): Top = Diff, Bottom = Equal
-    const int c2X = c1X + colW + gap;
-    MoveWindow(g_app.hBtnShowDiff, c2X, btnTop1, colW, btnH, TRUE);
-    MoveWindow(g_app.hBtnShowEq, c2X, btnTop2, colW, btnH, TRUE);
+    g_app.toolbarDividerTop = row2Y + ScaleDpi(7);
+    g_app.toolbarDividerBottom = row2Y + row2H - ScaleDpi(7);
+    RECT toolbarBand{ 0, row2Y, w, row2Y + row2H };
+    InvalidateRect(g_app.hMain, &toolbarBand, TRUE);
 
-    // Column 3 (Presence): Top = Duplicates, Bottom = Singles
-    const int c3X = c2X + colW + gap;
-    const int c3W = std::max(ScaleDpi(55), grpX + grpW - innerPad - c3X);
-    MoveWindow(g_app.hBtnShowDups, c3X, btnTop1, c3W, btnH, TRUE);
-    MoveWindow(g_app.hBtnShowSingles, c3X, btnTop2, c3W, btnH, TRUE);
-
-    // Row 3: Extension bar
+    // Row 3: Extension bar aligned with toolbar margins
     const int row3Y = row2Y + row2H + ScaleDpi(8);
     const int extBtnH = ScaleDpi(22);
     const int extGapX = ScaleDpi(4);
@@ -3596,9 +3691,15 @@ void SetUiBusy(bool busy, bool canCancel) {
         EnableWindow(eb.hwnd, en);
     }
 
-    SetWindowTextW(g_app.hBtnClose, (busy && canCancel) ? Tr().btnCancel : Tr().btnClose);
-    EnableWindow(g_app.hBtnClose, (busy && !canCancel) ? FALSE : TRUE);
-    InvalidateRect(g_app.hBtnClose, nullptr, FALSE);
+    const bool syncing = g_app.isSyncing.load();
+    if (!busy || !syncing) {
+        g_app.isPaused.store(false);
+        UpdateToolTipText(g_app.hToolTip, g_app.hBtnPause, Tr().tipPause);
+    }
+    EnableWindow(g_app.hBtnPause, (busy && syncing) ? TRUE : FALSE);
+    EnableWindow(g_app.hBtnCancel, (busy && canCancel) ? TRUE : FALSE);
+    InvalidateRect(g_app.hBtnPause, nullptr, FALSE);
+    InvalidateRect(g_app.hBtnCancel, nullptr, FALSE);
 }
 
 // -----------------------------------------------------------------------------
@@ -3664,34 +3765,132 @@ void StartCompare() {
     });
 }
 
-struct CopyProgressCtx {
-    LARGE_INTEGER lastBytes{};
-};
-
-DWORD CALLBACK CopyProgressProc(
-    LARGE_INTEGER /*TotalFileSize*/,
-    LARGE_INTEGER TotalBytesTransferred,
-    LARGE_INTEGER /*StreamSize*/,
-    LARGE_INTEGER /*StreamBytesTransferred*/,
-    DWORD /*dwStreamNumber*/,
-    DWORD /*dwCallbackReason*/,
-    HANDLE /*hSourceFile*/,
-    HANDLE /*hDestinationFile*/,
-    LPVOID lpData)
-{
-    if (lpData && TotalBytesTransferred.QuadPart > 0) {
-        auto* ctx = reinterpret_cast<CopyProgressCtx*>(lpData);
-        if (TotalBytesTransferred.QuadPart > ctx->lastBytes.QuadPart) {
-            const uint64_t delta = static_cast<uint64_t>(TotalBytesTransferred.QuadPart - ctx->lastBytes.QuadPart);
-            ctx->lastBytes.QuadPart = TotalBytesTransferred.QuadPart;
-            g_app.syncBytesDone.fetch_add(delta, std::memory_order_relaxed);
-        }
-    }
-    return g_app.cancelSync.load(std::memory_order_relaxed) ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+void WaitIfSyncPaused() {
+    if (!g_app.isPaused.load(std::memory_order_relaxed)) return;
+    std::unique_lock<std::mutex> lk(g_app.syncPauseMutex);
+    g_app.syncPauseCv.wait(lk, []() {
+        return !g_app.isPaused.load(std::memory_order_relaxed) || g_app.cancelSync.load(std::memory_order_relaxed);
+    });
 }
 
-bool ClearReadOnlyIfExists(const std::wstring& path) {
-    const std::wstring longPath = ToWin32LongPath(path);
+inline bool IsLockError(DWORD err) {
+    return err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED || err == ERROR_LOCK_VIOLATION;
+}
+
+inline bool IsTransientNetworkError(DWORD err) {
+    return err == ERROR_NETNAME_DELETED ||
+           err == ERROR_BAD_NET_RESP ||
+           err == ERROR_UNEXP_NET_ERR ||
+           err == ERROR_SEM_TIMEOUT ||
+           err == ERROR_NETWORK_BUSY ||
+           err == ERROR_VC_DISCONNECTED ||
+           err == ERROR_DEV_NOT_EXIST ||
+           err == ERROR_BAD_NETPATH;
+}
+
+inline void RollbackSyncBytes(uint64_t rollback) {
+    if (rollback == 0) return;
+    uint64_t cur = g_app.syncBytesDone.load(std::memory_order_relaxed);
+    while (cur >= rollback && !g_app.syncBytesDone.compare_exchange_weak(cur, cur - rollback, std::memory_order_relaxed)) {
+    }
+}
+
+struct SyncSessionCache {
+    std::mutex mtx;
+    std::unordered_set<std::wstring> verifiedDirs;
+    std::unordered_map<wchar_t, std::pair<UINT, std::wstring>> driveCache;
+
+    std::wstring ToLowerKey(const std::wstring& s) const {
+        std::wstring out = s;
+        for (wchar_t& ch : out) {
+            ch = static_cast<wchar_t>(std::towlower(ch));
+        }
+        return out;
+    }
+
+    std::pair<UINT, std::wstring> GetDriveInfo(wchar_t letter) {
+        const wchar_t key = static_cast<wchar_t>(std::towlower(letter));
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            auto it = driveCache.find(key);
+            if (it != driveCache.end()) return it->second;
+        }
+        wchar_t root[4] = { letter, L':', L'\\', L'\0' };
+        const UINT drvType = GetDriveTypeW(root);
+        std::wstring uncRoot;
+        if (drvType == DRIVE_REMOTE) {
+            wchar_t uncBuf[MAX_PATH * 2]{};
+            DWORD uncSize = static_cast<DWORD>(_countof(uncBuf));
+            wchar_t drv[3] = { letter, L':', L'\0' };
+            if (WNetGetConnectionW(drv, uncBuf, &uncSize) == NO_ERROR && uncBuf[0] == L'\\' && uncBuf[1] == L'\\') {
+                uncRoot = uncBuf;
+            }
+        }
+        const auto info = std::make_pair(drvType, std::move(uncRoot));
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            driveCache.emplace(key, info);
+        }
+        return info;
+    }
+
+    bool IsRemotePath(const std::wstring& path) {
+        if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\' && path[2] != L'?') {
+            return true;
+        }
+        if (path.size() >= 2 && std::iswalpha(path[0]) && path[1] == L':') {
+            return GetDriveInfo(path[0]).first == DRIVE_REMOTE;
+        }
+        return false;
+    }
+
+    std::wstring ResolveLongPath(const std::wstring& path) {
+        if (path.empty()) return path;
+        if (path.size() >= 4 && path[0] == L'\\' && path[1] == L'\\' && path[2] == L'?' && path[3] == L'\\') {
+            return path;
+        }
+        if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\' && path[2] != L'?') {
+            return L"\\\\?\\UNC\\" + path.substr(2);
+        }
+        if (path.size() >= 2 && std::iswalpha(path[0]) && path[1] == L':') {
+            const auto info = GetDriveInfo(path[0]);
+            if (info.first == DRIVE_REMOTE) {
+                if (path.size() >= 235 && !info.second.empty()) {
+                    std::wstring fullUnc = info.second;
+                    if (path.size() > 2) {
+                        if (path[2] != L'\\' && fullUnc.back() != L'\\') fullUnc.push_back(L'\\');
+                        fullUnc += path.substr((path[2] == L'\\') ? 3 : 2);
+                    }
+                    return L"\\\\?\\UNC\\" + fullUnc.substr(2);
+                }
+                return path;
+            }
+            return L"\\\\?\\" + path;
+        }
+        return path;
+    }
+
+    bool EnsureDirExists(const std::wstring& dir, DWORD& outErr) {
+        outErr = 0;
+        const std::wstring key = ToLowerKey(dir);
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (verifiedDirs.find(key) != verifiedDirs.end()) {
+                return true;
+            }
+        }
+        if (!CreateDirectoryTreeWin32(dir, outErr)) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            verifiedDirs.insert(key);
+        }
+        return true;
+    }
+};
+
+bool ClearReadOnlyIfExistsLong(const std::wstring& longPath) {
     const DWORD attrs = GetFileAttributesW(longPath.c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0) {
         return SetFileAttributesW(longPath.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY) != FALSE;
@@ -3699,7 +3898,115 @@ bool ClearReadOnlyIfExists(const std::wstring& path) {
     return true;
 }
 
-bool CopyFileVpnOptimized(const SyncTask& task, const LangStrings& tr, std::wstring& outErr) {
+bool CopyFileSingleHandle(
+    const std::wstring& srcLong,
+    const std::wstring& tmpLong,
+    const SyncTask& task,
+    std::vector<BYTE>& ioBuf,
+    uint64_t& outBytesReported,
+    DWORD& outErr,
+    bool& outSizeMismatch,
+    uint64_t& outActualSize)
+{
+    outBytesReported = 0;
+    outErr = 0;
+    outSizeMismatch = false;
+    outActualSize = 0;
+
+    ScopedHandle hSrc(CreateFileW(
+        srcLong.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr));
+    if (!hSrc.valid()) {
+        outErr = GetLastError();
+        return false;
+    }
+
+    ScopedHandle hDst(CreateFileW(
+        tmpLong.c_str(),
+        GENERIC_WRITE | FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr));
+    if (!hDst.valid()) {
+        outErr = GetLastError();
+        return false;
+    }
+
+    const DWORD chunkSize = static_cast<DWORD>(
+        (task.size > LARGE_FILE_THRESHOLD) ? COPY_BUF_LARGE_BYTES : COPY_BUF_SMALL_BYTES);
+    if (ioBuf.size() < chunkSize) {
+        ioBuf.resize(chunkSize);
+    }
+
+    for (;;) {
+        WaitIfSyncPaused();
+        if (g_app.cancelSync.load(std::memory_order_relaxed)) {
+            outErr = ERROR_REQUEST_ABORTED;
+            return false;
+        }
+
+        DWORD bytesRead = 0;
+        if (!ReadFile(hSrc.handle, ioBuf.data(), chunkSize, &bytesRead, nullptr)) {
+            outErr = GetLastError();
+            return false;
+        }
+        if (bytesRead == 0) {
+            break;
+        }
+
+        DWORD totalWritten = 0;
+        while (totalWritten < bytesRead) {
+            if (g_app.cancelSync.load(std::memory_order_relaxed)) {
+                outErr = ERROR_REQUEST_ABORTED;
+                return false;
+            }
+            DWORD bytesWritten = 0;
+            if (!WriteFile(hDst.handle, ioBuf.data() + totalWritten, bytesRead - totalWritten, &bytesWritten, nullptr)) {
+                outErr = GetLastError();
+                return false;
+            }
+            totalWritten += bytesWritten;
+        }
+
+        outBytesReported += bytesRead;
+        g_app.syncBytesDone.fetch_add(bytesRead, std::memory_order_relaxed);
+    }
+
+    // Verify staged file byte size on the same open handle (zero extra SMB roundtrips)
+    LARGE_INTEGER actualLi{};
+    if (!GetFileSizeEx(hDst.handle, &actualLi)) {
+        outErr = GetLastError();
+        return false;
+    }
+    outActualSize = static_cast<uint64_t>(actualLi.QuadPart);
+    if (outActualSize != task.size) {
+        outSizeMismatch = true;
+        outErr = ERROR_HANDLE_EOF;
+        return false;
+    }
+
+    // Preserve source timestamps directly on the same open handle
+    if (!SetFileTime(hDst.handle, &task.ftCreate, &task.ftAccess, &task.ftWrite)) {
+        SetFileTime(hDst.handle, nullptr, nullptr, &task.ftWrite);
+    }
+
+    return true;
+}
+
+bool CopyFileVpnOptimized(
+    const SyncTask& task,
+    const LangStrings& tr,
+    SyncSessionCache& cache,
+    std::vector<BYTE>& ioBuf,
+    std::wstring& outErr)
+{
     static std::atomic<uint64_t> s_tempSeq{0};
 
     const size_t lastSlash = task.dstPath.rfind(L'\\');
@@ -3712,7 +4019,7 @@ bool CopyFileVpnOptimized(const SyncTask& task, const LangStrings& tr, std::wstr
 
     const std::wstring dstDir = task.dstPath.substr(0, lastSlash);
     DWORD mkdirErr = 0;
-    if (!CreateDirectoryTreeWin32(dstDir, mkdirErr)) {
+    if (!cache.EnsureDirExists(dstDir, mkdirErr)) {
         wchar_t buf[512]{};
         _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errMkdirCodeFmt, mkdirErr, dstDir.c_str());
         outErr = buf;
@@ -3724,98 +4031,73 @@ bool CopyFileVpnOptimized(const SyncTask& task, const LangStrings& tr, std::wstr
     swprintf_s(tmpName, L"~td_%lu_%llu.tmp", GetCurrentProcessId(), static_cast<unsigned long long>(seq));
     const std::wstring tmpPath = JoinPath(dstDir, tmpName);
 
-    const std::wstring srcLong = ToWin32LongPath(task.srcPath);
-    const std::wstring tmpLong = ToWin32LongPath(tmpPath);
-    const std::wstring dstLong = ToWin32LongPath(task.dstPath);
+    const std::wstring srcLong = cache.ResolveLongPath(task.srcPath);
+    const std::wstring tmpLong = cache.ResolveLongPath(tmpPath);
+    const std::wstring dstLong = cache.ResolveLongPath(task.dstPath);
+    const bool dstIsRemote = cache.IsRemotePath(task.dstPath);
 
-    CopyProgressCtx progressCtx{};
-    BOOL cancelFlag = FALSE;
-    const DWORD flags = (task.size > NO_BUFFERING_THRESHOLD) ? COPY_FILE_NO_BUFFERING : 0;
+    DWORD lastErr = 0;
+    bool copied = false;
+    bool sizeMismatch = false;
+    uint64_t actualSize = 0;
 
-    BOOL copied = CopyFileExW(
-        srcLong.c_str(),
-        tmpLong.c_str(),
-        CopyProgressProc,
-        &progressCtx,
-        &cancelFlag,
-        flags);
+    for (int attempt = 0; attempt < VPN_TRANSIENT_RETRIES; ++attempt) {
+        uint64_t bytesReported = 0;
+        copied = CopyFileSingleHandle(srcLong, tmpLong, task, ioBuf, bytesReported, lastErr, sizeMismatch, actualSize);
+        if (copied) break;
 
-    if (!copied && flags != 0 && !g_app.cancelSync.load()) {
-        if (progressCtx.lastBytes.QuadPart > 0) {
-            const uint64_t rollback = static_cast<uint64_t>(progressCtx.lastBytes.QuadPart);
-            uint64_t cur = g_app.syncBytesDone.load(std::memory_order_relaxed);
-            while (cur >= rollback && !g_app.syncBytesDone.compare_exchange_weak(cur, cur - rollback, std::memory_order_relaxed)) {
-            }
-            progressCtx.lastBytes.QuadPart = 0;
+        DeleteFileW(tmpLong.c_str());
+        RollbackSyncBytes(bytesReported);
+
+        if (sizeMismatch || lastErr == ERROR_REQUEST_ABORTED || g_app.cancelSync.load(std::memory_order_relaxed)) {
+            break;
         }
-        copied = CopyFileExW(
-            srcLong.c_str(),
-            tmpLong.c_str(),
-            CopyProgressProc,
-            &progressCtx,
-            &cancelFlag,
-            0);
+        if (!IsTransientNetworkError(lastErr) || attempt + 1 >= VPN_TRANSIENT_RETRIES) {
+            break;
+        }
+        Sleep(static_cast<DWORD>(400 * (attempt + 1)));
     }
 
     if (!copied) {
-        const DWORD err = GetLastError();
-        DeleteFileW(tmpLong.c_str());
-        if (err == ERROR_REQUEST_ABORTED || g_app.cancelSync.load()) {
-            outErr = tr.errCopyAborted + task.dstPath;
-        } else {
-            wchar_t buf[512]{};
-            _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errCopyCodeFmt, err, task.dstPath.c_str());
-            outErr = buf;
-        }
-        return false;
-    }
-
-    // Verify staged file byte size before atomic replace
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (GetFileAttributesExW(tmpLong.c_str(), GetFileExInfoStandard, &fad)) {
-        const uint64_t actualSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
-        if (actualSize != task.size) {
-            DeleteFileW(tmpLong.c_str());
+        if (sizeMismatch) {
             wchar_t buf[512]{};
             _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errSizeMismatchFmt,
                          static_cast<unsigned long long>(actualSize),
                          static_cast<unsigned long long>(task.size),
                          task.dstPath.c_str());
             outErr = buf;
-            return false;
+        } else if (lastErr == ERROR_REQUEST_ABORTED || g_app.cancelSync.load(std::memory_order_relaxed)) {
+            outErr = tr.errCopyAborted + task.dstPath;
+        } else {
+            wchar_t buf[512]{};
+            _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errCopyCodeFmt, lastErr, task.dstPath.c_str());
+            outErr = buf;
         }
+        return false;
     }
 
-    // Apply source timestamps on staged file (fall back to ftWrite only if SMB rejects creation time)
-    {
-        ScopedHandle hTmp(CreateFileW(
-            tmpLong.c_str(),
-            FILE_WRITE_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr));
-        if (hTmp.valid()) {
-            if (!SetFileTime(hTmp.handle, &task.ftCreate, &task.ftAccess, &task.ftWrite)) {
-                SetFileTime(hTmp.handle, nullptr, nullptr, &task.ftWrite);
-            }
-        }
+    // Only issue extra SMB attribute check when destination actually exists as read-only
+    if (task.dstExists && task.dstReadOnly) {
+        ClearReadOnlyIfExistsLong(dstLong);
     }
 
-    ClearReadOnlyIfExists(task.dstPath);
+    // Skip synchronous WRITE_THROUGH flush stall on remote SMB shares (rename stays atomic in same folder)
+    const DWORD moveFlags = dstIsRemote
+        ? MOVEFILE_REPLACE_EXISTING
+        : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+
     DWORD moveErr = 0;
     BOOL moved = FALSE;
     for (int attempt = 0; attempt < 4; ++attempt) {
-        if (MoveFileExW(tmpLong.c_str(), dstLong.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (MoveFileExW(tmpLong.c_str(), dstLong.c_str(), moveFlags)) {
             moved = TRUE;
             break;
         }
         moveErr = GetLastError();
-        if (moveErr != ERROR_SHARING_VIOLATION && moveErr != ERROR_ACCESS_DENIED && moveErr != ERROR_LOCK_VIOLATION) {
+        if (!IsLockError(moveErr) && !IsTransientNetworkError(moveErr)) {
             break;
         }
-        Sleep(static_cast<DWORD>(80 * (attempt + 1)));
+        Sleep(static_cast<DWORD>(IsTransientNetworkError(moveErr) ? 350 * (attempt + 1) : 80 * (attempt + 1)));
     }
 
     if (!moved) {
@@ -3829,17 +4111,26 @@ bool CopyFileVpnOptimized(const SyncTask& task, const LangStrings& tr, std::wstr
     return true;
 }
 
-bool DeleteFileWin32(const SyncTask& task, const LangStrings& tr, std::wstring& outErr) {
-    ClearReadOnlyIfExists(task.dstPath);
-    const std::wstring dstLong = ToWin32LongPath(task.dstPath);
-    if (!DeleteFileW(dstLong.c_str())) {
-        const DWORD err = GetLastError();
-        wchar_t buf[512]{};
-        _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errDeleteCodeFmt, err, task.dstPath.c_str());
-        outErr = buf;
-        return false;
+bool DeleteFileWin32(const SyncTask& task, const LangStrings& tr, SyncSessionCache& cache, std::wstring& outErr) {
+    const std::wstring dstLong = cache.ResolveLongPath(task.dstPath);
+    if (task.dstReadOnly) {
+        ClearReadOnlyIfExistsLong(dstLong);
     }
-    return true;
+    DWORD err = 0;
+    for (int attempt = 0; attempt < VPN_TRANSIENT_RETRIES; ++attempt) {
+        if (DeleteFileW(dstLong.c_str())) {
+            return true;
+        }
+        err = GetLastError();
+        if (!IsTransientNetworkError(err) || attempt + 1 >= VPN_TRANSIENT_RETRIES) {
+            break;
+        }
+        Sleep(static_cast<DWORD>(300 * (attempt + 1)));
+    }
+    wchar_t buf[512]{};
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, tr.errDeleteCodeFmt, err, task.dstPath.c_str());
+    outErr = buf;
+    return false;
 }
 
 void StartSynchronize() {
@@ -3849,6 +4140,7 @@ void StartSynchronize() {
     const LangStrings& tr = Tr();
     std::vector<SyncTask> tasks;
     size_t countL2R = 0, countR2L = 0, countDel = 0;
+    size_t smallTasks = 0;
     uint64_t totalCopyBytes = 0;
 
     for (size_t idx : g_app.filteredIndices) {
@@ -3859,9 +4151,12 @@ void StartSynchronize() {
             t.srcPath = JoinPath(g_app.currentLeftDir, item.leftName);
             t.dstPath = JoinPath(g_app.currentRightDir, item.leftName);
             t.size = item.leftSize;
+            t.dstExists = item.hasRight;
+            t.dstReadOnly = item.rightReadOnly;
             t.ftCreate = item.leftCreate;
             t.ftAccess = item.leftAccess;
             t.ftWrite = item.leftWrite;
+            if (t.size <= LARGE_FILE_THRESHOLD) ++smallTasks;
             totalCopyBytes += t.size;
             tasks.push_back(std::move(t));
             ++countL2R;
@@ -3871,9 +4166,12 @@ void StartSynchronize() {
             t.srcPath = JoinPath(g_app.currentRightDir, item.rightName);
             t.dstPath = JoinPath(g_app.currentLeftDir, item.rightName);
             t.size = item.rightSize;
+            t.dstExists = item.hasLeft;
+            t.dstReadOnly = item.leftReadOnly;
             t.ftCreate = item.rightCreate;
             t.ftAccess = item.rightAccess;
             t.ftWrite = item.rightWrite;
+            if (t.size <= LARGE_FILE_THRESHOLD) ++smallTasks;
             totalCopyBytes += t.size;
             tasks.push_back(std::move(t));
             ++countR2L;
@@ -3881,6 +4179,9 @@ void StartSynchronize() {
             SyncTask t;
             t.action = SyncAction::DeleteRight;
             t.dstPath = JoinPath(g_app.currentRightDir, item.rightName);
+            t.dstExists = true;
+            t.dstReadOnly = item.rightReadOnly;
+            ++smallTasks;
             tasks.push_back(std::move(t));
             ++countDel;
         }
@@ -3902,6 +4203,17 @@ void StartSynchronize() {
         g_app.workerThread.join();
     }
 
+    // Small-file-first ordering keeps high-latency VPN batches responsive
+    std::stable_sort(tasks.begin(), tasks.end(), [](const SyncTask& a, const SyncTask& b) {
+        const bool aDel = (a.action == SyncAction::DeleteRight);
+        const bool bDel = (b.action == SyncAction::DeleteRight);
+        if (aDel != bDel) return aDel;
+        return a.size < b.size;
+    });
+
+    const bool useMoreWorkers = (smallTasks >= 16) || (smallTasks * 2 >= tasks.size());
+    const size_t targetWorkers = useMoreWorkers ? COPY_WORKER_THREADS_MAX : COPY_WORKER_THREADS_LARGE;
+
     g_app.syncTotalBytes.store(totalCopyBytes, std::memory_order_relaxed);
     g_app.syncBytesDone.store(0, std::memory_order_relaxed);
     g_app.syncFilesDone.store(0, std::memory_order_relaxed);
@@ -3917,7 +4229,9 @@ void StartSynchronize() {
     g_app.progressOverlayText = L"0%";
 
     g_app.isSyncing.store(true);
+    g_app.isPaused.store(false);
     g_app.cancelSync.store(false);
+    g_app.syncPauseStartTick = 0;
     SetUiBusy(true, true);
 
     SendMessageW(g_app.hProgress, PBM_SETRANGE32, 0, 1000);
@@ -3933,22 +4247,27 @@ void StartSynchronize() {
 
     HWND hMain = g_app.hMain;
     const Lang activeLang = g_app.lang;
-    g_app.workerThread = std::thread([hMain, activeLang, tasks = std::move(tasks)]() mutable {
+    g_app.workerThread = std::thread([hMain, activeLang, targetWorkers, tasks = std::move(tasks)]() mutable {
         const LangStrings& langStr = kLangTable[static_cast<size_t>(activeLang)];
         const size_t total = tasks.size();
+        SyncSessionCache sessionCache;
         std::atomic<size_t> nextIdx{0};
         std::atomic<size_t> okCount{0};
         std::atomic<size_t> errCount{0};
         std::mutex errMutex;
         std::vector<std::wstring> errors;
 
-        const size_t numThreads = std::min(COPY_WORKER_THREADS, total);
+        const size_t numThreads = std::min(targetWorkers, total);
         std::vector<std::thread> pool;
         pool.reserve(numThreads);
 
         for (size_t t = 0; t < numThreads; ++t) {
             pool.emplace_back([&]() {
+                std::vector<BYTE> ioBuf(COPY_BUF_LARGE_BYTES);
                 while (!g_app.cancelSync.load(std::memory_order_relaxed)) {
+                    WaitIfSyncPaused();
+                    if (g_app.cancelSync.load(std::memory_order_relaxed)) break;
+
                     const size_t idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
                     if (idx >= total) break;
 
@@ -3956,9 +4275,9 @@ void StartSynchronize() {
                     std::wstring errMsg;
                     bool ok = false;
                     if (task.action == SyncAction::DeleteRight) {
-                        ok = DeleteFileWin32(task, langStr, errMsg);
+                        ok = DeleteFileWin32(task, langStr, sessionCache, errMsg);
                     } else {
-                        ok = CopyFileVpnOptimized(task, langStr, errMsg);
+                        ok = CopyFileVpnOptimized(task, langStr, sessionCache, ioBuf, errMsg);
                     }
 
                     if (ok) {
@@ -3997,55 +4316,181 @@ void StartSynchronize() {
 // -----------------------------------------------------------------------------
 // Custom Draw Helpers (Fluent Owner-Draw Buttons, ListView Rows, ComboBox)
 // -----------------------------------------------------------------------------
-void DrawColoredArrowGlyphCentered(HDC hdc, int cx, int cy, int ctrlId, bool enabled) {
-    COLORREF col = RGB(128, 128, 128);
-    if (ctrlId == IDC_BTN_SHOW_L2R) {
-        col = g_app.darkMode ? RGB(82, 214, 108) : RGB(16, 137, 62);
-    } else if (ctrlId == IDC_BTN_SHOW_R2L) {
-        col = g_app.darkMode ? RGB(92, 172, 255) : RGB(0, 102, 204);
-    } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        col = g_app.darkMode ? RGB(200, 202, 210) : RGB(82, 86, 96);
-    } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
-        col = g_app.darkMode ? RGB(255, 102, 102) : RGB(204, 32, 32);
-    }
-    if (!enabled) {
-        col = g_app.darkMode ? RGB(100, 100, 108) : RGB(160, 160, 168);
-    }
-
-    const int halfSpan = ScaleDpi(6);
-    const int x0 = cx - halfSpan;
-    const int x1 = cx + halfSpan;
-    HPEN pen = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), col);
+void DrawToolbarVectorIcon(HDC hdc, int cx, int cy, int ctrlId, COLORREF col, bool isPausedState) {
+    const int pw = std::max(2, ScaleDpi(2));
+    HPEN pen = CreatePen(PS_SOLID, pw, col);
+    HBRUSH brFill = CreateSolidBrush(col);
     HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
 
-    if (ctrlId == IDC_BTN_SHOW_L2R) {
-        MoveToEx(hdc, x0, cy, nullptr);
-        LineTo(hdc, x1 - ScaleDpi(1), cy);
-        MoveToEx(hdc, x1 - ScaleDpi(4), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, x1, cy);
-        LineTo(hdc, x1 - ScaleDpi(4), cy + ScaleDpi(3));
-    } else if (ctrlId == IDC_BTN_SHOW_R2L) {
-        MoveToEx(hdc, x1, cy, nullptr);
-        LineTo(hdc, x0 + ScaleDpi(1), cy);
-        MoveToEx(hdc, x0 + ScaleDpi(4), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, x0, cy);
-        LineTo(hdc, x0 + ScaleDpi(4), cy + ScaleDpi(3));
-    } else if (ctrlId == IDC_BTN_SHOW_EQ) {
-        MoveToEx(hdc, x0 + ScaleDpi(1), cy - ScaleDpi(2), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(1), cy - ScaleDpi(2));
-        MoveToEx(hdc, x0 + ScaleDpi(1), cy + ScaleDpi(2), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(1), cy + ScaleDpi(2));
-    } else if (ctrlId == IDC_BTN_SHOW_DIFF) {
-        MoveToEx(hdc, x0 + ScaleDpi(1), cy - ScaleDpi(2), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(1), cy - ScaleDpi(2));
-        MoveToEx(hdc, x0 + ScaleDpi(1), cy + ScaleDpi(2), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(1), cy + ScaleDpi(2));
-        MoveToEx(hdc, x0 + ScaleDpi(2), cy + ScaleDpi(4), nullptr);
-        LineTo(hdc, x1 - ScaleDpi(2), cy - ScaleDpi(4));
+    const int s = ScaleDpi(7);
+    switch (ctrlId) {
+    case IDC_BTN_SHOW_L2R: {
+        // Crisp right arrow ->
+        MoveToEx(hdc, cx - s, cy, nullptr);
+        LineTo(hdc, cx + s - ScaleDpi(1), cy);
+        MoveToEx(hdc, cx + ScaleDpi(2), cy - ScaleDpi(5), nullptr);
+        LineTo(hdc, cx + s, cy);
+        LineTo(hdc, cx + ScaleDpi(2), cy + ScaleDpi(5));
+        break;
+    }
+    case IDC_BTN_SHOW_R2L: {
+        // Crisp left arrow <-
+        MoveToEx(hdc, cx + s, cy, nullptr);
+        LineTo(hdc, cx - s + ScaleDpi(1), cy);
+        MoveToEx(hdc, cx - ScaleDpi(2), cy - ScaleDpi(5), nullptr);
+        LineTo(hdc, cx - s, cy);
+        LineTo(hdc, cx - ScaleDpi(2), cy + ScaleDpi(5));
+        break;
+    }
+    case IDC_BTN_SHOW_EQ: {
+        // Crisp equal =
+        MoveToEx(hdc, cx - s + ScaleDpi(1), cy - ScaleDpi(3), nullptr);
+        LineTo(hdc, cx + s - ScaleDpi(1), cy - ScaleDpi(3));
+        MoveToEx(hdc, cx - s + ScaleDpi(1), cy + ScaleDpi(3), nullptr);
+        LineTo(hdc, cx + s - ScaleDpi(1), cy + ScaleDpi(3));
+        break;
+    }
+    case IDC_BTN_SHOW_DIFF: {
+        // Crisp not-equal !=
+        MoveToEx(hdc, cx - s + ScaleDpi(1), cy - ScaleDpi(3), nullptr);
+        LineTo(hdc, cx + s - ScaleDpi(1), cy - ScaleDpi(3));
+        MoveToEx(hdc, cx - s + ScaleDpi(1), cy + ScaleDpi(3), nullptr);
+        LineTo(hdc, cx + s - ScaleDpi(1), cy + ScaleDpi(3));
+        MoveToEx(hdc, cx - ScaleDpi(3), cy + ScaleDpi(6), nullptr);
+        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(6));
+        break;
+    }
+    case IDC_BTN_SHOW_DUPS: {
+        // Overlapping pair of squares (duplicates present on both sides)
+        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
+        SelectObject(hdc, thinPen);
+        // Back square (top-right)
+        MoveToEx(hdc, cx - ScaleDpi(3), cy - ScaleDpi(4), nullptr);
+        LineTo(hdc, cx - ScaleDpi(3), cy - ScaleDpi(7));
+        LineTo(hdc, cx + ScaleDpi(7), cy - ScaleDpi(7));
+        LineTo(hdc, cx + ScaleDpi(7), cy + ScaleDpi(3));
+        LineTo(hdc, cx + ScaleDpi(4), cy + ScaleDpi(3));
+        // Front square (bottom-left)
+        Rectangle(hdc, cx - ScaleDpi(7), cy - ScaleDpi(3), cx + ScaleDpi(3), cy + ScaleDpi(7));
+        SelectObject(hdc, pen);
+        DeleteObject(thinPen);
+        break;
+    }
+    case IDC_BTN_SHOW_SINGLES: {
+        // Single clean square with inner dot (present on one side only)
+        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
+        SelectObject(hdc, thinPen);
+        Rectangle(hdc, cx - ScaleDpi(6), cy - ScaleDpi(6), cx + ScaleDpi(6), cy + ScaleDpi(6));
+        SelectObject(hdc, brFill);
+        SelectObject(hdc, GetStockObject(NULL_PEN));
+        Ellipse(hdc, cx - ScaleDpi(2), cy - ScaleDpi(2), cx + ScaleDpi(3), cy + ScaleDpi(3));
+        SelectObject(hdc, pen);
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        DeleteObject(thinPen);
+        break;
+    }
+    case IDC_CHK_SUBDIRS: {
+        // Folder with nested subfolder branch icon
+        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
+        SelectObject(hdc, thinPen);
+        // Top parent folder tab + body
+        MoveToEx(hdc, cx - ScaleDpi(7), cy - ScaleDpi(7), nullptr);
+        LineTo(hdc, cx - ScaleDpi(2), cy - ScaleDpi(7));
+        LineTo(hdc, cx, cy - ScaleDpi(5));
+        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(5));
+        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(1));
+        LineTo(hdc, cx - ScaleDpi(7), cy - ScaleDpi(1));
+        LineTo(hdc, cx - ScaleDpi(7), cy - ScaleDpi(7));
+        // L-branch descending to child folder
+        MoveToEx(hdc, cx - ScaleDpi(4), cy - ScaleDpi(1), nullptr);
+        LineTo(hdc, cx - ScaleDpi(4), cy + ScaleDpi(5));
+        LineTo(hdc, cx - ScaleDpi(1), cy + ScaleDpi(5));
+        // Child folder box
+        Rectangle(hdc, cx - ScaleDpi(1), cy + ScaleDpi(1), cx + ScaleDpi(8), cy + ScaleDpi(8));
+        SelectObject(hdc, pen);
+        DeleteObject(thinPen);
+        break;
+    }
+    case IDC_CHK_ASYMMETRIC: {
+        // One-way mirror arrow hitting vertical mirror wall: ->|
+        MoveToEx(hdc, cx - s, cy, nullptr);
+        LineTo(hdc, cx + ScaleDpi(2), cy);
+        MoveToEx(hdc, cx - ScaleDpi(1), cy - ScaleDpi(4), nullptr);
+        LineTo(hdc, cx + ScaleDpi(3), cy);
+        LineTo(hdc, cx - ScaleDpi(1), cy + ScaleDpi(4));
+        // Mirror vertical wall on right
+        MoveToEx(hdc, cx + ScaleDpi(6), cy - ScaleDpi(7), nullptr);
+        LineTo(hdc, cx + ScaleDpi(6), cy + ScaleDpi(7));
+        break;
+    }
+    case IDC_BTN_COMPARE: {
+        // Opposing horizontal arrows (compare)
+        const int cs = ScaleDpi(5);
+        MoveToEx(hdc, cx - cs, cy - ScaleDpi(3), nullptr);
+        LineTo(hdc, cx + cs, cy - ScaleDpi(3));
+        MoveToEx(hdc, cx + ScaleDpi(2), cy - ScaleDpi(6), nullptr);
+        LineTo(hdc, cx + cs, cy - ScaleDpi(3));
+        LineTo(hdc, cx + ScaleDpi(2), cy);
+
+        MoveToEx(hdc, cx + cs, cy + ScaleDpi(3), nullptr);
+        LineTo(hdc, cx - cs, cy + ScaleDpi(3));
+        MoveToEx(hdc, cx - ScaleDpi(2), cy, nullptr);
+        LineTo(hdc, cx - cs, cy + ScaleDpi(3));
+        LineTo(hdc, cx - ScaleDpi(2), cy + ScaleDpi(6));
+        break;
+    }
+    case IDC_BTN_SYNC: {
+        // Crisp filled play/execute triangle for Synchronize
+        POINT tri[3] = {
+            { cx - ScaleDpi(4), cy - ScaleDpi(6) },
+            { cx + ScaleDpi(5), cy },
+            { cx - ScaleDpi(4), cy + ScaleDpi(6) }
+        };
+        SelectObject(hdc, brFill);
+        SelectObject(hdc, GetStockObject(NULL_PEN));
+        Polygon(hdc, tri, 3);
+        SelectObject(hdc, pen);
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        break;
+    }
+    case IDC_BTN_PAUSE: {
+        SelectObject(hdc, brFill);
+        SelectObject(hdc, GetStockObject(NULL_PEN));
+        if (isPausedState) {
+            // Resume triangle (play)
+            POINT tri[3] = {
+                { cx - ScaleDpi(4), cy - ScaleDpi(6) },
+                { cx + ScaleDpi(6), cy },
+                { cx - ScaleDpi(4), cy + ScaleDpi(6) }
+            };
+            Polygon(hdc, tri, 3);
+        } else {
+            // Pause double vertical bars
+            Rectangle(hdc, cx - ScaleDpi(5), cy - ScaleDpi(6), cx - ScaleDpi(1), cy + ScaleDpi(7));
+            Rectangle(hdc, cx + ScaleDpi(2), cy - ScaleDpi(6), cx + ScaleDpi(6), cy + ScaleDpi(7));
+        }
+        SelectObject(hdc, pen);
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        break;
+    }
+    case IDC_BTN_CANCEL: {
+        // Crisp X cancel cross
+        const int xs = ScaleDpi(5);
+        MoveToEx(hdc, cx - xs, cy - xs, nullptr);
+        LineTo(hdc, cx + xs + ScaleDpi(1), cy + xs + ScaleDpi(1));
+        MoveToEx(hdc, cx + xs, cy - xs, nullptr);
+        LineTo(hdc, cx - xs - ScaleDpi(1), cy + xs + ScaleDpi(1));
+        break;
+    }
+    default:
+        break;
     }
 
+    SelectObject(hdc, oldBr);
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
+    DeleteObject(brFill);
 }
 
 void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
@@ -4061,83 +4506,30 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
     const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
 
-    // Special case: Owner-drawn modern checkboxes (Subdirs & Asymmetric)
-    if (id == IDC_CHK_ASYMMETRIC || id == IDC_CHK_SUBDIRS) {
-        const bool checked = (id == IDC_CHK_ASYMMETRIC) ? g_app.optAsymmetric : g_app.optSubdirs;
-        HBRUSH brParent = CreateSolidBrush(parentBg);
-        FillRect(hdc, &rc, brParent);
-        DeleteObject(brParent);
-
-        const int boxSize = ScaleDpi(15);
-        const int boxTop = rc.top + ((rc.bottom - rc.top) - boxSize) / 2;
-        RECT boxRc{ rc.left + ScaleDpi(2), boxTop, rc.left + ScaleDpi(2) + boxSize, boxTop + boxSize };
-
-        const COLORREF boxFill = checked
-            ? ACCENT_BLUE
-            : (dark ? (hovered ? DARK_BTN_HOVER : DARK_EDIT_COLOR) : (hovered ? LIGHT_BTN_HOVER : LIGHT_SURFACE_COLOR));
-        const COLORREF boxBorder = checked
-            ? ACCENT_BLUE
-            : (dark ? (hovered ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR) : (hovered ? LIGHT_FOCUS_BORDER : LIGHT_BORDER_COLOR));
-
-        HBRUSH brBox = CreateSolidBrush(boxFill);
-        HPEN penBox = CreatePen(PS_SOLID, 1, boxBorder);
-        HGDIOBJ oldBr = SelectObject(hdc, brBox);
-        HGDIOBJ oldPen = SelectObject(hdc, penBox);
-        RoundRect(hdc, boxRc.left, boxRc.top, boxRc.right, boxRc.bottom, ScaleDpi(4), ScaleDpi(4));
-        SelectObject(hdc, oldBr);
-        SelectObject(hdc, oldPen);
-        DeleteObject(brBox);
-        DeleteObject(penBox);
-
-        if (checked) {
-            HPEN penChk = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), RGB(255, 255, 255));
-            HGDIOBJ oldChk = SelectObject(hdc, penChk);
-            MoveToEx(hdc, boxRc.left + ScaleDpi(3), boxRc.top + ScaleDpi(8), nullptr);
-            LineTo(hdc, boxRc.left + ScaleDpi(6), boxRc.top + ScaleDpi(11));
-            LineTo(hdc, boxRc.left + ScaleDpi(12), boxRc.top + ScaleDpi(4));
-            SelectObject(hdc, oldChk);
-            DeleteObject(penChk);
-        }
-
-        RECT txtRc = rc;
-        txtRc.left = boxRc.right + ScaleDpi(7);
-        txtRc.right -= ScaleDpi(2);
-        const std::wstring text = GetWindowTextStr(dis->hwndItem);
-        HGDIOBJ oldFont = SelectObject(hdc, g_app.hFont);
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, disabled ? (dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT) : (dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR));
-        RECT calcRc = txtRc;
-        DrawTextW(hdc, text.c_str(), -1, &calcRc, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
-        const int textH = calcRc.bottom - calcRc.top;
-        txtRc.top = rc.top + std::max(0, static_cast<int>((rc.bottom - rc.top) - textH) / 2);
-        txtRc.bottom = txtRc.top + textH;
-        DrawTextW(hdc, text.c_str(), -1, &txtRc, DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
-        SelectObject(hdc, oldFont);
-
-        if (focused) {
-            DrawFocusRect(hdc, &rc);
-        }
-        return;
-    }
-
-    // Determine toggle/accent state
+    // Determine toggle state for filters, options, and extension chips
     bool isToggle = false;
     bool isChecked = false;
-    if (id == IDC_BTN_SHOW_L2R) { isToggle = true; isChecked = g_app.showL2R; }
-    else if (id == IDC_BTN_SHOW_EQ) { isToggle = true; isChecked = g_app.showEq; }
-    else if (id == IDC_BTN_SHOW_DIFF) { isToggle = true; isChecked = g_app.showDiff; }
-    else if (id == IDC_BTN_SHOW_R2L) { isToggle = true; isChecked = g_app.showR2L; }
-    else if (id == IDC_BTN_SHOW_DUPS) { isToggle = true; isChecked = g_app.showDups; }
-    else if (id == IDC_BTN_SHOW_SINGLES) { isToggle = true; isChecked = g_app.showSingles; }
+    bool isToolbarSquareToggle = false;
+    if (id == IDC_BTN_SHOW_L2R) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showL2R; }
+    else if (id == IDC_BTN_SHOW_EQ) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showEq; }
+    else if (id == IDC_BTN_SHOW_DIFF) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showDiff; }
+    else if (id == IDC_BTN_SHOW_R2L) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showR2L; }
+    else if (id == IDC_BTN_SHOW_DUPS) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showDups; }
+    else if (id == IDC_BTN_SHOW_SINGLES) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.showSingles; }
+    else if (id == IDC_CHK_SUBDIRS) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.optSubdirs; }
+    else if (id == IDC_CHK_ASYMMETRIC) { isToggle = true; isToolbarSquareToggle = true; isChecked = g_app.optAsymmetric; }
     else if (id == IDC_BTN_EXT_ALL) { isToggle = true; isChecked = g_app.extAll; }
     else if (id >= IDC_EXT_BASE && id < IDC_EXT_BASE + static_cast<int>(g_app.extButtons.size())) {
         isToggle = true;
         isChecked = g_app.extButtons[static_cast<size_t>(id - IDC_EXT_BASE)].checked;
     }
 
-    const bool isShowGroupChild = (id == IDC_BTN_SHOW_L2R || id == IDC_BTN_SHOW_EQ || id == IDC_BTN_SHOW_DIFF ||
-                                   id == IDC_BTN_SHOW_R2L || id == IDC_BTN_SHOW_DUPS || id == IDC_BTN_SHOW_SINGLES);
-    const COLORREF outerBg = isShowGroupChild ? (dark ? DARK_SURFACE_COLOR : RGB(249, 250, 252)) : parentBg;
+    const bool isPausedNow = g_app.isPaused.load();
+    const bool isExtChip = (id == IDC_BTN_EXT_ALL) ||
+                           (id >= IDC_EXT_BASE && id < IDC_EXT_BASE + static_cast<int>(g_app.extButtons.size()));
+    const bool isRounded7 = isToolbarSquareToggle || isExtChip ||
+                            id == IDC_BTN_COMPARE || id == IDC_BTN_SYNC ||
+                            id == IDC_BTN_PAUSE || id == IDC_BTN_CANCEL;
 
     COLORREF bgCol = dark ? DARK_BTN_COLOR : LIGHT_BTN_COLOR;
     COLORREF borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
@@ -4146,8 +4538,8 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
     if (id == IDC_BTN_COMPARE || id == IDC_PK_BTN_OK) {
         if (!disabled) {
-            bgCol = pressed ? RGB(0, 98, 178) : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
-            borderCol = bgCol;
+            bgCol = pressed ? ACCENT_BLUE_PRESS : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
+            borderCol = ACCENT_BLUE_BORDER;
             textCol = RGB(255, 255, 255);
             useBold = true;
         } else {
@@ -4157,7 +4549,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         }
     } else if (id == IDC_BTN_SYNC) {
         if (!disabled) {
-            bgCol = pressed ? RGB(12, 102, 12) : (hovered ? ACCENT_GREEN_HOVER : ACCENT_GREEN);
+            bgCol = pressed ? ACCENT_GREEN_PRESS : (hovered ? ACCENT_GREEN_HOVER : ACCENT_GREEN);
             borderCol = bgCol;
             textCol = RGB(255, 255, 255);
             useBold = true;
@@ -4166,28 +4558,54 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
             textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
         }
-    } else if (id == IDC_BTN_CLOSE && (g_app.isSyncing.load() || g_app.isScanning.load())) {
-        bgCol = pressed ? RGB(164, 34, 22) : (hovered ? ACCENT_RED_HOVER : ACCENT_RED);
-        borderCol = bgCol;
-        textCol = RGB(255, 255, 255);
-        useBold = true;
+    } else if (id == IDC_BTN_PAUSE) {
+        if (disabled) {
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+            textCol = dark ? RGB(102, 106, 118) : RGB(166, 170, 180);
+        } else if (isPausedNow) {
+            bgCol = pressed ? ACCENT_AMBER_PRESS : (hovered ? ACCENT_AMBER_HOVER : ACCENT_AMBER);
+            borderCol = ACCENT_AMBER_HOVER;
+            textCol = RGB(255, 255, 255);
+            useBold = true;
+        } else {
+            bgCol = pressed ? ACCENT_AMBER_PRESS : (hovered ? ACCENT_AMBER : (dark ? RGB(54, 46, 34) : RGB(254, 243, 199)));
+            borderCol = ACCENT_AMBER;
+            textCol = hovered ? RGB(255, 255, 255) : (dark ? RGB(251, 191, 36) : RGB(180, 83, 9));
+        }
+    } else if (id == IDC_BTN_CANCEL) {
+        if (disabled) {
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+            textCol = dark ? RGB(102, 106, 118) : RGB(166, 170, 180);
+        } else {
+            bgCol = pressed ? ACCENT_RED_PRESS : (hovered ? ACCENT_RED_HOVER : ACCENT_RED);
+            borderCol = hovered ? ACCENT_RED_HOVER : ACCENT_RED;
+            textCol = RGB(255, 255, 255);
+            useBold = true;
+        }
     } else if (isToggle) {
         if (isChecked) {
-            bgCol = dark
-                ? (hovered ? RGB(36, 70, 106) : DARK_BTN_ACTIVE)
-                : (hovered ? RGB(214, 234, 252) : LIGHT_BTN_ACTIVE);
-            borderCol = dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER;
-            textCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
+            bgCol = pressed ? ACCENT_BLUE_PRESS : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
+            borderCol = dark ? ACCENT_BLUE_BORDER : ACCENT_BLUE_PRESS;
+            textCol = RGB(255, 255, 255);
             useBold = true;
         } else {
             bgCol = dark
                 ? (hovered ? DARK_BTN_HOVER : DARK_SURFACE_COLOR)
                 : (hovered ? LIGHT_BTN_HOVER : LIGHT_SURFACE_COLOR);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
-            textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
+            textCol = dark ? RGB(144, 148, 160) : RGB(108, 114, 126);
         }
         if (disabled) {
-            textCol = dark ? RGB(95, 95, 102) : RGB(170, 172, 180);
+            if (isChecked) {
+                bgCol = dark ? RGB(30, 58, 112) : RGB(147, 197, 253);
+                borderCol = dark ? RGB(59, 98, 170) : RGB(147, 197, 253);
+                textCol = dark ? RGB(196, 210, 236) : RGB(255, 255, 255);
+            } else {
+                bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+                textCol = dark ? RGB(86, 90, 100) : RGB(170, 172, 180);
+            }
         }
     } else {
         if (disabled) {
@@ -4201,7 +4619,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         }
     }
 
-    HBRUSH brOuter = CreateSolidBrush(outerBg);
+    HBRUSH brOuter = CreateSolidBrush(parentBg);
     FillRect(hdc, &rc, brOuter);
     DeleteObject(brOuter);
 
@@ -4209,8 +4627,9 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     HPEN penBorder = CreatePen(PS_SOLID, 1, focused ? (dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER) : borderCol);
     HGDIOBJ oldBr = SelectObject(hdc, brBtn);
     HGDIOBJ oldPen = SelectObject(hdc, penBorder);
-    const int radius = ScaleDpi(5);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    // border-radius: 7px -> ellipse diameter 14px in Win32 RoundRect
+    const int ellipse = isRounded7 ? ScaleDpi(14) : ScaleDpi(10);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, ellipse, ellipse);
     SelectObject(hdc, oldBr);
     SelectObject(hdc, oldPen);
     DeleteObject(brBtn);
@@ -4221,19 +4640,21 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, textCol);
 
-    if (id == IDC_BTN_SHOW_L2R || id == IDC_BTN_SHOW_EQ || id == IDC_BTN_SHOW_DIFF || id == IDC_BTN_SHOW_R2L) {
-        // Horizontal [icon + label] layout inside compact Show button
+    if (isToolbarSquareToggle || id == IDC_BTN_PAUSE || id == IDC_BTN_CANCEL) {
+        const int cx = (rc.left + rc.right) / 2;
+        const int cy = (rc.top + rc.bottom) / 2;
+        DrawToolbarVectorIcon(hdc, cx, cy, id, textCol, isPausedNow);
+    } else if (id == IDC_BTN_COMPARE || id == IDC_BTN_SYNC) {
         SIZE sz{};
         GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
-        const int iconW = ScaleDpi(16);
-        const int iconGap = ScaleDpi(5);
-        const int availW = std::max(0, static_cast<int>(rc.right - rc.left) - ScaleDpi(8));
-        const int totalW = std::min(availW, iconW + iconGap + static_cast<int>(sz.cx));
-        const int startX = rc.left + std::max(ScaleDpi(4), static_cast<int>((rc.right - rc.left) - totalW) / 2);
+        const int iconW = ScaleDpi(14);
+        const int iconGap = ScaleDpi(6);
+        const int totalW = iconW + iconGap + static_cast<int>(sz.cx);
+        const int startX = rc.left + std::max(ScaleDpi(6), static_cast<int>((rc.right - rc.left) - totalW) / 2);
         const int cy = (rc.top + rc.bottom) / 2;
-        DrawColoredArrowGlyphCentered(hdc, startX + iconW / 2, cy, id, !disabled);
+        DrawToolbarVectorIcon(hdc, startX + iconW / 2, cy, id, textCol, false);
 
-        RECT lblRc{ startX + iconW + iconGap, rc.top, rc.right - ScaleDpi(4), rc.bottom };
+        RECT lblRc{ startX + iconW + iconGap, rc.top, rc.right - ScaleDpi(6), rc.bottom };
         DrawTextW(hdc, text.c_str(), -1, &lblRc, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     } else if (id == IDC_PK_BTN_GO) {
         const int cx = (rc.left + rc.right) / 2;
@@ -4495,44 +4916,43 @@ void CreateMainControls(HWND hwnd) {
 
     g_app.hBtnCompare = CreateWindowExW(0, L"BUTTON", tr.btnCompare,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 140, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_COMPARE)), g_app.hInst, nullptr);
-    g_app.hChkSubdirs = CreateWindowExW(0, L"BUTTON", tr.chkSubdirs,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 110, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CHK_SUBDIRS)), g_app.hInst, nullptr);
-    g_app.hChkAsymmetric = CreateWindowExW(0, L"BUTTON", tr.chkAsymmetric,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 240, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CHK_ASYMMETRIC)), g_app.hInst, nullptr);
+        0, 0, 130, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_COMPARE)), g_app.hInst, nullptr);
 
-    g_app.hGrpShow = CreateWindowExW(0, L"STATIC", tr.grpShow,
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, 300, 62, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GRP_SHOW)), g_app.hInst, nullptr);
+    g_app.hBtnShowL2R = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_L2R)), g_app.hInst, nullptr);
+    g_app.hBtnShowR2L = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_R2L)), g_app.hInst, nullptr);
+    g_app.hBtnShowDiff = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DIFF)), g_app.hInst, nullptr);
+    g_app.hBtnShowEq = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_EQ)), g_app.hInst, nullptr);
+    g_app.hBtnShowDups = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DUPS)), g_app.hInst, nullptr);
+    g_app.hBtnShowSingles = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_SINGLES)), g_app.hInst, nullptr);
 
-    g_app.hBtnShowL2R = CreateWindowExW(0, L"BUTTON", tr.showL2R,
+    g_app.hChkSubdirs = CreateWindowExW(0, L"BUTTON", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 60, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_L2R)), g_app.hInst, nullptr);
-    g_app.hBtnShowEq = CreateWindowExW(0, L"BUTTON", tr.showEq,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CHK_SUBDIRS)), g_app.hInst, nullptr);
+    g_app.hChkAsymmetric = CreateWindowExW(0, L"BUTTON", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 60, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_EQ)), g_app.hInst, nullptr);
-    g_app.hBtnShowDiff = CreateWindowExW(0, L"BUTTON", tr.showDiff,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 60, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DIFF)), g_app.hInst, nullptr);
-    g_app.hBtnShowR2L = CreateWindowExW(0, L"BUTTON", tr.showR2L,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 60, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_R2L)), g_app.hInst, nullptr);
-
-    g_app.hBtnShowDups = CreateWindowExW(0, L"BUTTON", tr.showDups,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 80, 18, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_DUPS)), g_app.hInst, nullptr);
-    g_app.hBtnShowSingles = CreateWindowExW(0, L"BUTTON", tr.showSingles,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 80, 18, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SHOW_SINGLES)), g_app.hInst, nullptr);
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CHK_ASYMMETRIC)), g_app.hInst, nullptr);
 
     g_app.hBtnSync = CreateWindowExW(0, L"BUTTON", tr.btnSync,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 120, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SYNC)), g_app.hInst, nullptr);
-    g_app.hBtnClose = CreateWindowExW(0, L"BUTTON", tr.btnClose,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 120, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), g_app.hInst, nullptr);
+        0, 0, 118, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SYNC)), g_app.hInst, nullptr);
+    g_app.hBtnPause = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_PAUSE)), g_app.hInst, nullptr);
+    g_app.hBtnCancel = CreateWindowExW(0, L"BUTTON", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED | BS_OWNERDRAW,
+        0, 0, 38, 38, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CANCEL)), g_app.hInst, nullptr);
 
     g_app.hLblExt = CreateWindowExW(0, L"STATIC", tr.lblExtensions,
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
@@ -4583,17 +5003,43 @@ void CreateMainControls(HWND hwnd) {
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AC_POPUP)),
         g_app.hInst, nullptr);
 
+    g_app.hToolTip = CreateWindowExW(
+        WS_EX_TOPMOST,
+        TOOLTIPS_CLASSW,
+        nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        hwnd, nullptr, g_app.hInst, nullptr);
+    if (g_app.hToolTip) {
+        SendMessageW(g_app.hToolTip, TTM_SETMAXTIPWIDTH, 0, ScaleDpi(320));
+        SendMessageW(g_app.hToolTip, TTM_SETDELAYTIME, TTDT_INITIAL, 300);
+        SendMessageW(g_app.hToolTip, TTM_ACTIVATE, TRUE, 0);
+        AddToolTip(g_app.hToolTip, g_app.hBtnBrowseLeft, tr.tipBrowseLeft);
+        AddToolTip(g_app.hToolTip, g_app.hBtnSwap, tr.tipSwap);
+        AddToolTip(g_app.hToolTip, g_app.hBtnBrowseRight, tr.tipBrowseRight);
+        AddToolTip(g_app.hToolTip, g_app.hBtnCompare, tr.tipCompare);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowL2R, tr.tipShowL2R);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowR2L, tr.tipShowR2L);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowDiff, tr.tipShowDiff);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowEq, tr.tipShowEq);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowDups, tr.tipShowDups);
+        AddToolTip(g_app.hToolTip, g_app.hBtnShowSingles, tr.tipShowSingles);
+        AddToolTip(g_app.hToolTip, g_app.hChkSubdirs, tr.tipSubdirs);
+        AddToolTip(g_app.hToolTip, g_app.hChkAsymmetric, tr.tipAsymmetric);
+        AddToolTip(g_app.hToolTip, g_app.hBtnSync, tr.tipSync);
+        AddToolTip(g_app.hToolTip, g_app.hBtnPause, tr.tipPause);
+        AddToolTip(g_app.hToolTip, g_app.hBtnCancel, tr.tipCancel);
+    }
+
     for (HWND ctrl : {
         g_app.hEditLeft, g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hEditRight, g_app.hBtnBrowseRight,
-        g_app.hBtnCompare, g_app.hChkSubdirs, g_app.hChkAsymmetric, g_app.hGrpShow,
+        g_app.hBtnCompare, g_app.hChkSubdirs, g_app.hChkAsymmetric,
         g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
-        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose,
+        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnPause, g_app.hBtnCancel,
         g_app.hLblExt, g_app.hBtnExtAll, g_app.hListView, g_app.hStatusLabel, g_app.hAcPopup
     }) {
         SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.hFont), TRUE);
     }
-
-    SetWindowPos(g_app.hGrpShow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
     DragAcceptFiles(hwnd, TRUE);
     DragAcceptFiles(g_app.hEditLeft, TRUE);
@@ -4603,13 +5049,12 @@ void CreateMainControls(HWND hwnd) {
     SetWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hListView, ListViewSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1, 0);
-    SetWindowSubclass(g_app.hGrpShow, GroupBoxSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hProgress, ProgressSubclassProc, 1, 0);
     for (HWND btn : {
         g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
         g_app.hBtnCompare, g_app.hChkSubdirs, g_app.hChkAsymmetric,
         g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
-        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
+        g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnPause, g_app.hBtnCancel, g_app.hBtnExtAll
     }) {
         SetWindowSubclass(btn, OwnerButtonSubclassProc, 1, 0);
     }
@@ -4626,6 +5071,9 @@ void ApplyMainTheme() {
     ApplyDwmDarkTitleBar(g_app.hMain, dark);
 
     ApplyUxTheme(g_app.hAcPopup, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    if (g_app.hToolTip) {
+        ApplyUxTheme(g_app.hToolTip, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    }
     ApplyListViewTheme(g_app.hListView, dark);
     RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
@@ -4640,8 +5088,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-        mmi->ptMinTrackSize.x = ScaleDpi(800);
-        mmi->ptMinTrackSize.y = ScaleDpi(490);
+        mmi->ptMinTrackSize.x = ScaleDpi(820);
+        mmi->ptMinTrackSize.y = ScaleDpi(470);
         return 0;
     }
 
@@ -4659,6 +5107,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         HDC hdc = BeginPaint(hwnd, &ps);
         PaintInputBoxFrame(hdc, g_app.rcEditLeftBox, g_app.hEditLeft);
         PaintInputBoxFrame(hdc, g_app.rcEditRightBox, g_app.hEditRight);
+
+        // Subtle vertical dividers between toolbar logical groups
+        if (g_app.toolbarDividerBottom > g_app.toolbarDividerTop) {
+            const COLORREF divCol = g_app.darkMode ? RGB(66, 66, 76) : RGB(210, 214, 224);
+            HPEN penDiv = CreatePen(PS_SOLID, 1, divCol);
+            HGDIOBJ oldPen = SelectObject(hdc, penDiv);
+            for (int dx : g_app.toolbarDividerX) {
+                MoveToEx(hdc, dx, g_app.toolbarDividerTop, nullptr);
+                LineTo(hdc, dx, g_app.toolbarDividerBottom);
+            }
+            SelectObject(hdc, oldPen);
+            DeleteObject(penDiv);
+        }
+
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -4760,11 +5222,38 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (wParam == TIMER_SYNC_UI && g_app.isSyncing.load()) {
-            const ULONGLONG now = GetTickCount64();
             const uint64_t totalBytes = g_app.syncTotalBytes.load(std::memory_order_relaxed);
             const uint64_t bytesDone = std::min(totalBytes, g_app.syncBytesDone.load(std::memory_order_relaxed));
             const size_t filesDone = std::min(g_app.syncFilesTotal, g_app.syncFilesDone.load(std::memory_order_relaxed));
             const size_t filesTotal = g_app.syncFilesTotal;
+
+            if (g_app.isPaused.load()) {
+                int pct = 0;
+                if (totalBytes > 0) {
+                    pct = static_cast<int>((bytesDone * 100ULL) / totalBytes);
+                } else if (filesTotal > 0) {
+                    pct = static_cast<int>((filesDone * 100ULL) / filesTotal);
+                }
+                wchar_t ov[64]{};
+                swprintf_s(ov, tr.overlayPausedFmt, pct);
+                g_app.progressOverlayText = ov;
+
+                if (!g_app.cancelSync.load()) {
+                    const std::wstring doneStr = FormatBytesCompact(bytesDone);
+                    const std::wstring totStr = FormatBytesCompact(totalBytes);
+                    wchar_t sbuf[256]{};
+                    swprintf_s(sbuf, tr.statusPausedFmt,
+                               static_cast<int>(filesDone),
+                               static_cast<int>(filesTotal),
+                               doneStr.c_str(),
+                               totStr.c_str());
+                    SetWindowTextW(g_app.hStatusLabel, sbuf);
+                }
+                InvalidateRect(g_app.hProgress, nullptr, FALSE);
+                return 0;
+            }
+
+            const ULONGLONG now = GetTickCount64();
 
             const ULONGLONG dtMs = (now >= g_app.syncLastTick) ? (now - g_app.syncLastTick) : 0;
             if (dtMs >= 200) {
@@ -4986,19 +5475,47 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case IDC_BTN_SYNC:
             StartSynchronize();
             return 0;
-        case IDC_BTN_CLOSE:
+        case IDC_BTN_PAUSE:
+            if (g_app.isSyncing.load() && !g_app.cancelSync.load()) {
+                const bool nowPaused = !g_app.isPaused.load();
+                if (nowPaused) {
+                    g_app.syncPauseStartTick = GetTickCount64();
+                    g_app.isPaused.store(true);
+                    UpdateToolTipText(g_app.hToolTip, g_app.hBtnPause, Tr().tipResume);
+                } else {
+                    const ULONGLONG now = GetTickCount64();
+                    if (g_app.syncPauseStartTick > 0 && now >= g_app.syncPauseStartTick) {
+                        const ULONGLONG delta = now - g_app.syncPauseStartTick;
+                        g_app.syncStartTick += delta;
+                        g_app.syncLastTick += delta;
+                        if (g_app.syncLastEtaTick > 0) {
+                            g_app.syncLastEtaTick += delta;
+                        }
+                    }
+                    g_app.syncPauseStartTick = 0;
+                    g_app.isPaused.store(false);
+                    g_app.syncPauseCv.notify_all();
+                    UpdateToolTipText(g_app.hToolTip, g_app.hBtnPause, Tr().tipPause);
+                }
+                InvalidateRect(g_app.hBtnPause, nullptr, FALSE);
+                InvalidateRect(g_app.hProgress, nullptr, FALSE);
+            }
+            return 0;
+        case IDC_BTN_CANCEL:
             if (g_app.isScanning.load()) {
                 g_app.cancelScan.store(true);
-                EnableWindow(g_app.hBtnClose, FALSE);
+                EnableWindow(g_app.hBtnCancel, FALSE);
                 SetWindowTextW(g_app.hStatusLabel, Tr().statusCancellingScan);
-                InvalidateRect(g_app.hBtnClose, nullptr, FALSE);
+                InvalidateRect(g_app.hBtnCancel, nullptr, FALSE);
             } else if (g_app.isSyncing.load()) {
                 g_app.cancelSync.store(true);
-                EnableWindow(g_app.hBtnClose, FALSE);
+                g_app.isPaused.store(false);
+                g_app.syncPauseCv.notify_all();
+                EnableWindow(g_app.hBtnPause, FALSE);
+                EnableWindow(g_app.hBtnCancel, FALSE);
                 SetWindowTextW(g_app.hStatusLabel, Tr().statusCancelling);
-                InvalidateRect(g_app.hBtnClose, nullptr, FALSE);
-            } else {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                InvalidateRect(g_app.hBtnPause, nullptr, FALSE);
+                InvalidateRect(g_app.hBtnCancel, nullptr, FALSE);
             }
             return 0;
         }
@@ -5160,6 +5677,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         if (g_app.isSyncing.load()) {
             if (MessageBoxW(hwnd, Tr().msgConfirmCancelSync, L"TwinDisk", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                 g_app.cancelSync.store(true);
+                g_app.isPaused.store(false);
+                g_app.syncPauseCv.notify_all();
             }
             return 0;
         }
@@ -5167,26 +5686,33 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         return 0;
 
     case WM_DESTROY:
+        g_app.isClosing.store(true, std::memory_order_relaxed);
+        g_app.acGen.fetch_add(1, std::memory_order_relaxed);
         KillTimer(hwnd, TIMER_SCAN_UI);
         KillTimer(hwnd, TIMER_SYNC_UI);
         g_app.cancelScan.store(true);
         g_app.cancelSync.store(true);
+        g_app.isPaused.store(false);
+        g_app.syncPauseCv.notify_all();
         if (g_app.workerThread.joinable()) {
             g_app.workerThread.join();
         }
         SaveUserPreferences();
         HideAutoCompletePopup();
+        if (g_app.hToolTip) {
+            DestroyWindow(g_app.hToolTip);
+            g_app.hToolTip = nullptr;
+        }
         RemoveWindowSubclass(g_app.hEditLeft, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hListView, ListViewSubclassProc, 1);
         RemoveWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1);
-        RemoveWindowSubclass(g_app.hGrpShow, GroupBoxSubclassProc, 1);
         RemoveWindowSubclass(g_app.hProgress, ProgressSubclassProc, 1);
         for (HWND btn : {
             g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hBtnBrowseRight,
             g_app.hBtnCompare, g_app.hChkSubdirs, g_app.hChkAsymmetric,
             g_app.hBtnShowL2R, g_app.hBtnShowEq, g_app.hBtnShowDiff, g_app.hBtnShowR2L,
-            g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnClose, g_app.hBtnExtAll
+            g_app.hBtnShowDups, g_app.hBtnShowSingles, g_app.hBtnSync, g_app.hBtnPause, g_app.hBtnCancel, g_app.hBtnExtAll
         }) {
             RemoveWindowSubclass(btn, OwnerButtonSubclassProc, 1);
         }
@@ -5222,7 +5748,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
 
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
+    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES;
     InitCommonControlsEx(&icc);
 
     g_app.hInst = hInstance;

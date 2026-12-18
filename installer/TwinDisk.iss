@@ -63,6 +63,37 @@ Name: "{autodesktop}\TwinDisk"; Filename: "{app}\TwinDisk.exe"; Tasks: desktopic
 [Run]
 Filename: "{app}\TwinDisk.exe"; Description: "{cm:LaunchProgram,TwinDisk}"; Flags: nowait postinstall skipifsilent
 
+[CustomMessages]
+english.UpgradePrompt=TwinDisk %1 is already installed.%nDo you want to upgrade it to version %2?
+english.ReinstallPrompt=TwinDisk %1 is already installed.%nDo you want to reinstall / repair this version?
+english.DowngradePrompt=A newer version of TwinDisk (%1) is already installed.%nDo you want to downgrade to version %2?
+english.ContinuePrompt=TwinDisk (%1) is already installed.%nDo you want to continue with installation of %2?
+
+french.UpgradePrompt=TwinDisk %1 est déjà installé.%nVoulez-vous le mettre à niveau vers la version %2 ?
+french.ReinstallPrompt=TwinDisk %1 est déjà installé.%nVoulez-vous réinstaller / réparer cette version ?
+french.DowngradePrompt=Une version plus récente de TwinDisk (%1) est déjà installée.%nVoulez-vous revenir à la version %2 ?
+french.ContinuePrompt=TwinDisk (%1) est déjà installé.%nVoulez-vous continuer l'installation de la version %2 ?
+
+italian.UpgradePrompt=TwinDisk %1 è già installato.%nVuoi aggiornarlo alla versione %2?
+italian.ReinstallPrompt=TwinDisk %1 è già installato.%nVuoi reinstallare / riparare questa versione?
+italian.DowngradePrompt=Una versione più recente di TwinDisk (%1) è già installata.%nVuoi tornare alla versione %2?
+italian.ContinuePrompt=TwinDisk (%1) è già installato.%nVuoi continuare con l'installazione della versione %2?
+
+spanish.UpgradePrompt=TwinDisk %1 ya está instalado.%n¿Desea actualizarlo a la versión %2?
+spanish.ReinstallPrompt=TwinDisk %1 ya está instalado.%n¿Desea reinstalar / reparar esta versión?
+spanish.DowngradePrompt=Una versión más reciente de TwinDisk (%1) ya está instalada.%n¿Desea volver a la versión %2?
+spanish.ContinuePrompt=TwinDisk (%1) ya está instalado.%n¿Desea continuar con la instalación de %2?
+
+german.UpgradePrompt=TwinDisk %1 ist bereits installiert.%nMöchten Sie auf Version %2 aktualisieren?
+german.ReinstallPrompt=TwinDisk %1 ist bereits installiert.%nMöchten Sie diese Version neu installieren / reparieren?
+german.DowngradePrompt=Eine neuere Version von TwinDisk (%1) ist bereits installiert.%nMöchten Sie auf Version %2 zurückstufen?
+german.ContinuePrompt=TwinDisk (%1) ist bereits installiert.%nMöchten Sie mit der Installation von %2 fortfahren?
+
+swedish.UpgradePrompt=TwinDisk %1 är redan installerat.%nVill du uppgradera till version %2?
+swedish.ReinstallPrompt=TwinDisk %1 är redan installerat.%nVill du installera om / reparera den här versionen?
+swedish.DowngradePrompt=En nyare version av TwinDisk (%1) är redan installerad.%nVill du nedgradera till version %2?
+swedish.ContinuePrompt=TwinDisk (%1) är redan installerat.%nVill du fortsätta installationen av %2?
+
 [Code]
 function GetInstalledTwinDiskVersion(var VersionOut: String): Boolean;
 var
@@ -91,35 +122,23 @@ begin
       Cmp := ComparePackedVersion(InstalledVer, NewVer);
       if Cmp < 0 then
       begin
-        if MsgBox(
-          'TwinDisk ' + InstalledStr + ' is already installed.' + #13#10 +
-          'Do you want to upgrade it to version {#MyAppVersion}?',
-          mbConfirmation, MB_YESNO) = IDNO then
+        if MsgBox(FmtMessage(CustomMessage('UpgradePrompt'), [InstalledStr, '{#MyAppVersion}']), mbConfirmation, MB_YESNO) = IDNO then
           Result := False;
       end
       else if Cmp = 0 then
       begin
-        if MsgBox(
-          'TwinDisk ' + InstalledStr + ' is already installed.' + #13#10 +
-          'Do you want to reinstall / repair this version?',
-          mbConfirmation, MB_YESNO) = IDNO then
+        if MsgBox(FmtMessage(CustomMessage('ReinstallPrompt'), [InstalledStr]), mbConfirmation, MB_YESNO) = IDNO then
           Result := False;
       end
       else
       begin
-        if MsgBox(
-          'A newer version of TwinDisk (' + InstalledStr + ') is already installed.' + #13#10 +
-          'Do you want to downgrade to version {#MyAppVersion}?',
-          mbConfirmation, MB_YESNO) = IDNO then
+        if MsgBox(FmtMessage(CustomMessage('DowngradePrompt'), [InstalledStr, '{#MyAppVersion}']), mbConfirmation, MB_YESNO) = IDNO then
           Result := False;
       end;
     end
     else
     begin
-      if MsgBox(
-        'TwinDisk (' + InstalledStr + ') is already installed.' + #13#10 +
-        'Do you want to continue with installation of {#MyAppVersion}?',
-        mbConfirmation, MB_YESNO) = IDNO then
+      if MsgBox(FmtMessage(CustomMessage('ContinuePrompt'), [InstalledStr, '{#MyAppVersion}']), mbConfirmation, MB_YESNO) = IDNO then
         Result := False;
     end;
   end;
