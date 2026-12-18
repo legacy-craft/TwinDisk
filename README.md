@@ -16,7 +16,7 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
 ## Key Features
 
-- **Pure Native Win32 C++20 (Zero Dependencies):** Built exclusively with standard Win32 APIs (`user32`, `gdi32`, `comctl32` v6 Visual Styles, `shell32`, `advapi32`, `mpr`). No Qt, wxWidgets, MFC, .NET, or external DLLs.
+- **Pure Native Win32 C++20 (Zero Dependencies):** Built exclusively with standard Win32 APIs (`user32`, `gdi32`, `gdiplus`, `comctl32` v6 Visual Styles, `shell32`, `advapi32`, `mpr`). No Qt, wxWidgets, MFC, .NET, or external DLLs.
 - **No `explorer.exe` Dependency:** Designed to run reliably even in minimal or alternative Windows shells. Never calls `SHBrowseForFolder`, `IFileOpenDialog`, `SHFileOperation`, or `IShellFolder`.
   - Direct editable path boxes with `WM_DROPFILES` Drag & Drop and non-blocking pure-Win32 Bash-style `Tab` / `Shift+Tab` filesystem autocomplete (longest-common-prefix expansion and navigable dropdown).
   - Command-line support: `TwinDisk.exe "<left_dir>" "<right_dir>"` and language override `--lang=en` (or `/lang:en`, `-l en`).
@@ -52,7 +52,7 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 Open **x64 Native Tools Command Prompt for VS** and run:
 
 ```cmd
-cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
+cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib gdiplus.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
 ```
 
 ### Automated Builds, Installer & Upgrades (GitHub Actions)

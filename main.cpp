@@ -1,7 +1,7 @@
 // TwinDisk - Native Win32 C++20 Single-Folder Synchronizer (VPN/SMB Optimized)
 // License: GNU General Public License v3.0 (GPLv3)
 // Compile (MSVC x64):
-//   cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
+//   cl.exe /nologo /std:c++20 /O2 /W4 /WX /EHsc /utf-8 /DUNICODE /D_UNICODE main.cpp /Fe:TwinDisk.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib gdiplus.lib comctl32.lib shell32.lib advapi32.lib mpr.lib
 
 #ifndef UNICODE
 #define UNICODE
@@ -27,10 +27,18 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <objidl.h>
 #include <shellapi.h>
 #include <winnetwk.h>
 
 #include <algorithm>
+#pragma warning(push, 3)
+namespace Gdiplus {
+    using std::min;
+    using std::max;
+}
+#include <gdiplus.h>
+#pragma warning(pop)
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -52,6 +60,7 @@
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -65,6 +74,7 @@ namespace {
 constexpr WORD    IDI_APP_ICON       = 101;
 constexpr wchar_t MAIN_WND_CLASS[]   = L"TwinDiskMainWindowClass";
 constexpr wchar_t PICKER_WND_CLASS[] = L"TwinDiskFolderPickerClass";
+constexpr wchar_t TOOLTIP_WND_CLASS[]= L"TwinDiskToolTipClass";
 constexpr wchar_t REG_SUBKEY[]       = L"Software\\TwinDisk";
 constexpr wchar_t REG_VAL_LEFT_DIR[] = L"LastLeftDir";
 constexpr wchar_t REG_VAL_RIGHT_DIR[]= L"LastRightDir";
@@ -87,6 +97,8 @@ constexpr UINT WM_APP_AC_RESULTS    = WM_APP + 3;
 constexpr UINT_PTR TIMER_AUTOCOMPLETE = 5001;
 constexpr UINT_PTR TIMER_SCAN_UI      = 5002;
 constexpr UINT_PTR TIMER_SYNC_UI      = 5003;
+constexpr UINT_PTR TIMER_TOOLTIP_SHOW = 5004;
+constexpr UINT_PTR TIMER_TOOLTIP_POLL = 5005;
 
 enum ControlId : int {
     IDC_EDIT_LEFT = 1001,
@@ -1180,6 +1192,10 @@ struct AppState {
     HWND hBtnPause = nullptr;
     HWND hBtnCancel = nullptr;
     HWND hToolTip = nullptr;
+    HWND hTipTarget = nullptr;
+    HWND hTipPending = nullptr;
+    std::wstring tipCurrentText;
+    std::unordered_map<HWND, std::wstring> tipTexts;
     std::array<int, 5> toolbarDividerX{};
     int toolbarDividerTop = 0;
     int toolbarDividerBottom = 0;
@@ -1366,47 +1382,72 @@ void SaveUserPreferences() {
 // -----------------------------------------------------------------------------
 // Windows 10/11 Fluent Dark & Light Theme Engine
 // -----------------------------------------------------------------------------
-constexpr COLORREF DARK_BG_COLOR       = RGB(30, 30, 32);
-constexpr COLORREF DARK_SURFACE_COLOR  = RGB(38, 38, 42);
-constexpr COLORREF DARK_ROW_ALT_COLOR  = RGB(36, 36, 40);
-constexpr COLORREF DARK_EDIT_COLOR     = RGB(45, 45, 50);
-constexpr COLORREF DARK_HEADER_COLOR   = RGB(40, 40, 45);
-constexpr COLORREF DARK_BTN_COLOR      = RGB(50, 50, 56);
-constexpr COLORREF DARK_BTN_HOVER      = RGB(64, 64, 72);
-constexpr COLORREF DARK_BTN_ACTIVE     = RGB(28, 56, 86);
-constexpr COLORREF DARK_BORDER_COLOR   = RGB(68, 68, 76);
-constexpr COLORREF DARK_FOCUS_BORDER   = RGB(78, 161, 255);
-constexpr COLORREF DARK_TEXT_COLOR     = RGB(240, 240, 244);
-constexpr COLORREF DARK_MUTED_TEXT     = RGB(158, 158, 168);
-constexpr COLORREF DARK_SEL_COLOR      = RGB(38, 79, 120);
+constexpr COLORREF DARK_BG_COLOR       = RGB(32, 35, 42);    // #20232A (subtle Nord-tinted charcoal)
+constexpr COLORREF DARK_SURFACE_COLOR  = RGB(42, 46, 56);    // #2A2E38
+constexpr COLORREF DARK_ROW_ALT_COLOR  = RGB(37, 41, 49);    // #252931
+constexpr COLORREF DARK_EDIT_COLOR     = RGB(46, 51, 62);    // #2E333E
+constexpr COLORREF DARK_HEADER_COLOR   = RGB(42, 47, 57);    // #2A2F39
+constexpr COLORREF DARK_BTN_COLOR      = RGB(48, 53, 64);    // #303540
+constexpr COLORREF DARK_BTN_HOVER      = RGB(61, 68, 82);    // #3D4452
+constexpr COLORREF DARK_BTN_ACTIVE     = RGB(49, 64, 84);    // #314054
+constexpr COLORREF DARK_BORDER_COLOR   = RGB(67, 74, 89);    // #434A59
+constexpr COLORREF DARK_FOCUS_BORDER   = RGB(136, 172, 208); // #88ACD0 (Nord Frost)
+constexpr COLORREF DARK_TEXT_COLOR     = RGB(236, 239, 244); // #ECEFF4 (Nord Snow Storm)
+constexpr COLORREF DARK_MUTED_TEXT     = RGB(154, 162, 177); // #9AA2B1
+constexpr COLORREF DARK_SEL_COLOR      = RGB(59, 77, 101);   // #3B4D65
 
-constexpr COLORREF LIGHT_BG_COLOR      = RGB(243, 244, 247);
+constexpr COLORREF LIGHT_BG_COLOR      = RGB(242, 244, 248); // #F2F4F8 (Nord Light)
 constexpr COLORREF LIGHT_SURFACE_COLOR = RGB(255, 255, 255);
-constexpr COLORREF LIGHT_ROW_ALT_COLOR = RGB(248, 249, 252);
+constexpr COLORREF LIGHT_ROW_ALT_COLOR = RGB(246, 248, 251);
 constexpr COLORREF LIGHT_EDIT_COLOR    = RGB(255, 255, 255);
-constexpr COLORREF LIGHT_HEADER_COLOR  = RGB(238, 240, 244);
+constexpr COLORREF LIGHT_HEADER_COLOR  = RGB(234, 238, 244);
 constexpr COLORREF LIGHT_BTN_COLOR     = RGB(255, 255, 255);
-constexpr COLORREF LIGHT_BTN_HOVER     = RGB(241, 243, 248);
-constexpr COLORREF LIGHT_BTN_ACTIVE    = RGB(228, 241, 253);
-constexpr COLORREF LIGHT_BORDER_COLOR  = RGB(206, 209, 218);
-constexpr COLORREF LIGHT_FOCUS_BORDER  = RGB(0, 120, 212);
-constexpr COLORREF LIGHT_TEXT_COLOR    = RGB(27, 27, 32);
-constexpr COLORREF LIGHT_MUTED_TEXT    = RGB(104, 108, 118);
-constexpr COLORREF LIGHT_SEL_COLOR     = RGB(204, 228, 247);
+constexpr COLORREF LIGHT_BTN_HOVER     = RGB(236, 241, 247);
+constexpr COLORREF LIGHT_BTN_ACTIVE    = RGB(222, 232, 244);
+constexpr COLORREF LIGHT_BORDER_COLOR  = RGB(203, 210, 222);
+constexpr COLORREF LIGHT_FOCUS_BORDER  = RGB(76, 106, 142);  // #4C6A8E
+constexpr COLORREF LIGHT_TEXT_COLOR    = RGB(46, 52, 64);    // #2E3440 (Nord Polar Night)
+constexpr COLORREF LIGHT_MUTED_TEXT    = RGB(106, 114, 128);
+constexpr COLORREF LIGHT_SEL_COLOR     = RGB(212, 224, 238);
 
-constexpr COLORREF ACCENT_BLUE         = RGB(37, 99, 235);   // #2563EB
-constexpr COLORREF ACCENT_BLUE_HOVER   = RGB(59, 130, 246);  // #3B82F6
-constexpr COLORREF ACCENT_BLUE_PRESS   = RGB(29, 78, 216);   // #1D4ED8
-constexpr COLORREF ACCENT_BLUE_BORDER  = RGB(96, 165, 250);  // #60A5FA
-constexpr COLORREF ACCENT_GREEN        = RGB(22, 163, 74);   // #16A34A
-constexpr COLORREF ACCENT_GREEN_HOVER  = RGB(34, 197, 94);   // #22C55E
-constexpr COLORREF ACCENT_GREEN_PRESS  = RGB(21, 128, 61);   // #15803D
-constexpr COLORREF ACCENT_AMBER        = RGB(217, 119, 6);   // #D97706
-constexpr COLORREF ACCENT_AMBER_HOVER  = RGB(245, 158, 11);  // #F59E0B
-constexpr COLORREF ACCENT_AMBER_PRESS  = RGB(180, 83, 9);    // #B45309
-constexpr COLORREF ACCENT_RED          = RGB(220, 38, 38);   // #DC2626
-constexpr COLORREF ACCENT_RED_HOVER    = RGB(239, 68, 68);   // #EF4444
-constexpr COLORREF ACCENT_RED_PRESS    = RGB(185, 28, 28);   // #B91C1C
+// Nord / Nordic muted accent palette
+constexpr COLORREF ACCENT_BLUE         = RGB(76, 106, 142);  // #4C6A8E (Nord slate blue)
+constexpr COLORREF ACCENT_BLUE_HOVER   = RGB(94, 129, 172);  // #5E81AC (Nord10 Frost)
+constexpr COLORREF ACCENT_BLUE_PRESS   = RGB(63, 89, 121);   // #3F5979
+constexpr COLORREF ACCENT_BLUE_BORDER  = RGB(129, 161, 193); // #81A1C1 (Nord9 Frost)
+constexpr COLORREF ACCENT_GREEN        = RGB(92, 134, 94);   // #5C865E (Nord Aurora sage)
+constexpr COLORREF ACCENT_GREEN_HOVER  = RGB(112, 156, 114); // #709C72
+constexpr COLORREF ACCENT_GREEN_PRESS  = RGB(74, 110, 76);   // #4A6E4C
+constexpr COLORREF ACCENT_GREEN_BORDER = RGB(143, 180, 140); // #8FB48C
+constexpr COLORREF ACCENT_AMBER        = RGB(188, 125, 72);  // #BC7D48 (Nord Aurora amber)
+constexpr COLORREF ACCENT_AMBER_HOVER  = RGB(208, 145, 90);  // #D0915A
+constexpr COLORREF ACCENT_AMBER_PRESS  = RGB(156, 100, 54);  // #9C6436
+constexpr COLORREF ACCENT_RED          = RGB(176, 82, 92);   // #B0525C (Nord Aurora red)
+constexpr COLORREF ACCENT_RED_HOVER    = RGB(196, 100, 110); // #C4646E
+constexpr COLORREF ACCENT_RED_PRESS    = RGB(146, 65, 74);   // #92414A
+
+inline Gdiplus::Color ToGdipColor(COLORREF c, BYTE alpha = 255) {
+    return Gdiplus::Color(alpha, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+inline void AddRoundRectPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
+    const float maxR = std::min(w, h) * 0.5f;
+    if (r > maxR) r = maxR;
+    if (r <= 0.1f) {
+        path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+        return;
+    }
+    const float d = r * 2.0f;
+    path.AddArc(x, y, d, d, 180.0f, 90.0f);
+    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+inline float ScaleDpiF(float px) {
+    return px * (static_cast<float>(g_app.dpi) / 96.0f);
+}
 
 bool IsWindowsDarkModeEnabled() {
     HKEY hKey = nullptr;
@@ -1574,6 +1615,145 @@ LRESULT HandleHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd, int sortCol = -
     return CDRF_DODEFAULT;
 }
 
+void HideCustomToolTip() {
+    if (g_app.hMain) {
+        KillTimer(g_app.hMain, TIMER_TOOLTIP_SHOW);
+        KillTimer(g_app.hMain, TIMER_TOOLTIP_POLL);
+    }
+    g_app.hTipPending = nullptr;
+    g_app.hTipTarget = nullptr;
+    if (g_app.hToolTip && IsWindowVisible(g_app.hToolTip)) {
+        ShowWindow(g_app.hToolTip, SW_HIDE);
+    }
+}
+
+void ScheduleCustomToolTip(HWND hCtrl) {
+    if (!hCtrl || !g_app.hMain || !g_app.hToolTip) return;
+    if (g_app.tipTexts.find(hCtrl) == g_app.tipTexts.end()) {
+        HideCustomToolTip();
+        return;
+    }
+    if (g_app.hTipTarget == hCtrl && IsWindowVisible(g_app.hToolTip)) return;
+    if (g_app.hTipPending == hCtrl) return;
+    if (g_app.hTipTarget && g_app.hTipTarget != hCtrl) {
+        HideCustomToolTip();
+    }
+    g_app.hTipPending = hCtrl;
+    SetTimer(g_app.hMain, TIMER_TOOLTIP_SHOW, 260, nullptr);
+}
+
+void ShowCustomToolTipFor(HWND hCtrl) {
+    if (!hCtrl || !g_app.hToolTip || !IsWindow(hCtrl) || !IsWindowVisible(hCtrl)) {
+        HideCustomToolTip();
+        return;
+    }
+    auto it = g_app.tipTexts.find(hCtrl);
+    if (it == g_app.tipTexts.end() || it->second.empty()) {
+        HideCustomToolTip();
+        return;
+    }
+    POINT cur{};
+    GetCursorPos(&cur);
+    RECT btnRc{};
+    GetWindowRect(hCtrl, &btnRc);
+    if (!PtInRect(&btnRc, cur)) {
+        HideCustomToolTip();
+        return;
+    }
+
+    g_app.tipCurrentText = it->second;
+    g_app.hTipTarget = hCtrl;
+    g_app.hTipPending = nullptr;
+
+    HDC hdc = GetDC(g_app.hToolTip);
+    HGDIOBJ oldFont = SelectObject(hdc, g_app.hFont);
+    RECT calcRc{ 0, 0, ScaleDpi(320), 0 };
+    DrawTextW(hdc, g_app.tipCurrentText.c_str(), -1, &calcRc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, oldFont);
+    ReleaseDC(g_app.hToolTip, hdc);
+
+    const int padX = ScaleDpi(10);
+    const int padY = ScaleDpi(6);
+    const int tipW = static_cast<int>(calcRc.right - calcRc.left) + padX * 2;
+    const int tipH = static_cast<int>(calcRc.bottom - calcRc.top) + padY * 2;
+
+    int x = btnRc.left + (static_cast<int>(btnRc.right - btnRc.left) - tipW) / 2;
+    int y = btnRc.bottom + ScaleDpi(6);
+
+    HMONITOR hMon = MonitorFromWindow(hCtrl, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{ sizeof(mi) };
+    if (GetMonitorInfoW(hMon, &mi)) {
+        if (x + tipW > mi.rcWork.right - ScaleDpi(6)) x = mi.rcWork.right - tipW - ScaleDpi(6);
+        if (x < mi.rcWork.left + ScaleDpi(6)) x = mi.rcWork.left + ScaleDpi(6);
+        if (y + tipH > mi.rcWork.bottom - ScaleDpi(6)) {
+            y = btnRc.top - tipH - ScaleDpi(6);
+        }
+    }
+
+    SetWindowPos(g_app.hToolTip, HWND_TOPMOST, x, y, tipW, tipH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_app.hToolTip, nullptr, FALSE);
+    if (g_app.hMain) {
+        SetTimer(g_app.hMain, TIMER_TOOLTIP_POLL, 120, nullptr);
+    }
+}
+
+LRESULT CALLBACK CustomToolTipWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w > 0 && h > 0) {
+            HDC memDc = CreateCompatibleDC(hdc);
+            HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
+            HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
+
+            const bool dark = g_app.darkMode;
+            const COLORREF outerCol = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
+            const COLORREF bgCol = dark ? RGB(46, 52, 64) : RGB(255, 255, 255);      // Nord Polar Night
+            const COLORREF borderCol = dark ? RGB(76, 86, 106) : RGB(203, 210, 222); // Nord3
+            const COLORREF textCol = dark ? RGB(236, 239, 244) : RGB(46, 52, 64);    // Nord Snow Storm
+
+            {
+                Gdiplus::Graphics g(memDc);
+                g.Clear(ToGdipColor(outerCol));
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+                Gdiplus::GraphicsPath path;
+                AddRoundRectPath(path, 0.5f, 0.5f, static_cast<float>(w) - 1.5f, static_cast<float>(h) - 1.5f, ScaleDpiF(6.0f));
+                Gdiplus::SolidBrush br(ToGdipColor(bgCol));
+                Gdiplus::Pen pen(ToGdipColor(borderCol), 1.0f);
+                g.FillPath(&br, &path);
+                g.DrawPath(&pen, &path);
+            }
+
+            HGDIOBJ oldFont = SelectObject(memDc, g_app.hFont);
+            SetBkMode(memDc, TRANSPARENT);
+            SetTextColor(memDc, textCol);
+            RECT txtRc{ ScaleDpi(10), ScaleDpi(6), w - ScaleDpi(10), h - ScaleDpi(6) };
+            DrawTextW(memDc, g_app.tipCurrentText.c_str(), -1, &txtRc, DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+            SelectObject(memDc, oldFont);
+
+            BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
+            SelectObject(memDc, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDc);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
 LRESULT CALLBACK OwnerButtonSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
     (void)uIdSubclass;
     switch (uMsg) {
@@ -1584,45 +1764,53 @@ LRESULT CALLBACK OwnerButtonSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
             TrackMouseEvent(&tme);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
+        ScheduleCustomToolTip(hwnd);
         break;
     case WM_MOUSELEAVE:
         if (GetPropW(hwnd, L"TD_HOV")) {
             RemovePropW(hwnd, L"TD_HOV");
             InvalidateRect(hwnd, nullptr, FALSE);
         }
+        if (g_app.hTipTarget == hwnd || g_app.hTipPending == hwnd) {
+            HideCustomToolTip();
+        }
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_KEYDOWN:
+        HideCustomToolTip();
         break;
     case WM_ERASEBKGND:
         return 1;
     case WM_NCDESTROY:
         RemovePropW(hwnd, L"TD_HOV");
+        if (g_app.hTipTarget == hwnd || g_app.hTipPending == hwnd) {
+            HideCustomToolTip();
+        }
         RemoveWindowSubclass(hwnd, OwnerButtonSubclassProc, uIdSubclass);
         break;
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
-void AddToolTip(HWND hTip, HWND hCtrl, const wchar_t* text) {
-    if (!hTip || !hCtrl || !text) return;
-    TTTOOLINFOW ti{};
-    ti.cbSize = sizeof(ti);
-    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-    ti.hwnd = GetParent(hCtrl);
-    ti.uId = reinterpret_cast<UINT_PTR>(hCtrl);
-    ti.lpszText = const_cast<LPWSTR>(text);
-    SendMessageW(hTip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+void AddToolTip(HWND /*hTip*/, HWND hCtrl, const wchar_t* text) {
+    if (!hCtrl || !text) return;
+    g_app.tipTexts[hCtrl] = text;
 }
 
-void UpdateToolTipText(HWND hTip, HWND hCtrl, const wchar_t* text) {
-    if (!hTip || !hCtrl || !text) return;
-    TTTOOLINFOW ti{};
-    ti.cbSize = sizeof(ti);
-    ti.hwnd = GetParent(hCtrl);
-    ti.uId = reinterpret_cast<UINT_PTR>(hCtrl);
-    ti.lpszText = const_cast<LPWSTR>(text);
-    SendMessageW(hTip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+void UpdateToolTipText(HWND /*hTip*/, HWND hCtrl, const wchar_t* text) {
+    if (!hCtrl || !text) return;
+    g_app.tipTexts[hCtrl] = text;
+    if (g_app.hTipTarget == hCtrl && g_app.hToolTip && IsWindowVisible(g_app.hToolTip)) {
+        ShowCustomToolTipFor(hCtrl);
+    }
 }
 
 void PaintInputBoxFrame(HDC hdc, const RECT& rc, HWND hEdit) {
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+
     const bool dark = g_app.darkMode;
     const bool focused = (hEdit && GetFocus() == hEdit);
     const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
@@ -1631,20 +1819,28 @@ void PaintInputBoxFrame(HDC hdc, const RECT& rc, HWND hEdit) {
         ? (focused ? DARK_FOCUS_BORDER : DARK_BORDER_COLOR)
         : (focused ? LIGHT_FOCUS_BORDER : LIGHT_BORDER_COLOR);
 
-    HBRUSH brBg = CreateSolidBrush(parentBg);
-    FillRect(hdc, &rc, brBg);
-    DeleteObject(brBg);
+    HDC memDc = CreateCompatibleDC(hdc);
+    HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
 
-    HBRUSH br = CreateSolidBrush(bgCol);
-    HPEN pen = CreatePen(PS_SOLID, 1, borderCol);
-    HGDIOBJ oldBr = SelectObject(hdc, br);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    const int radius = ScaleDpi(4);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-    SelectObject(hdc, oldBr);
-    SelectObject(hdc, oldPen);
-    DeleteObject(br);
-    DeleteObject(pen);
+    {
+        Gdiplus::Graphics g(memDc);
+        g.Clear(ToGdipColor(parentBg));
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+        Gdiplus::GraphicsPath path;
+        AddRoundRectPath(path, 0.5f, 0.5f, static_cast<float>(w) - 1.5f, static_cast<float>(h) - 1.5f, ScaleDpiF(5.0f));
+        Gdiplus::SolidBrush br(ToGdipColor(bgCol));
+        Gdiplus::Pen pen(ToGdipColor(borderCol), 1.0f);
+        g.FillPath(&br, &path);
+        g.DrawPath(&pen, &path);
+    }
+
+    BitBlt(hdc, rc.left, rc.top, w, h, memDc, 0, 0, SRCCOPY);
+    SelectObject(memDc, oldBmp);
+    DeleteObject(memBmp);
+    DeleteDC(memDc);
 }
 
 LRESULT CALLBACK ProgressSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
@@ -4316,187 +4512,198 @@ void StartSynchronize() {
 // -----------------------------------------------------------------------------
 // Custom Draw Helpers (Fluent Owner-Draw Buttons, ListView Rows, ComboBox)
 // -----------------------------------------------------------------------------
-void DrawToolbarVectorIcon(HDC hdc, int cx, int cy, int ctrlId, COLORREF col, bool isPausedState) {
-    const int pw = std::max(2, ScaleDpi(2));
-    HPEN pen = CreatePen(PS_SOLID, pw, col);
-    HBRUSH brFill = CreateSolidBrush(col);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+void DrawToolbarVectorIconGdip(Gdiplus::Graphics& g, float cx, float cy, int ctrlId, COLORREF col, COLORREF bgCol, bool isPausedState) {
+    const float s = static_cast<float>(g_app.dpi) / 96.0f;
+    Gdiplus::Pen pen(ToGdipColor(col), 1.8f * s);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
 
-    const int s = ScaleDpi(7);
+    Gdiplus::Pen thinPen(ToGdipColor(col), 1.5f * s);
+    thinPen.SetStartCap(Gdiplus::LineCapRound);
+    thinPen.SetEndCap(Gdiplus::LineCapRound);
+    thinPen.SetLineJoin(Gdiplus::LineJoinRound);
+
+    Gdiplus::SolidBrush fillBr(ToGdipColor(col));
+    Gdiplus::SolidBrush bgBr(ToGdipColor(bgCol));
+
     switch (ctrlId) {
     case IDC_BTN_SHOW_L2R: {
-        // Crisp right arrow ->
-        MoveToEx(hdc, cx - s, cy, nullptr);
-        LineTo(hdc, cx + s - ScaleDpi(1), cy);
-        MoveToEx(hdc, cx + ScaleDpi(2), cy - ScaleDpi(5), nullptr);
-        LineTo(hdc, cx + s, cy);
-        LineTo(hdc, cx + ScaleDpi(2), cy + ScaleDpi(5));
+        g.DrawLine(&pen, cx - 6.5f * s, cy, cx + 6.0f * s, cy);
+        Gdiplus::PointF head[3] = {
+            { cx + 1.5f * s, cy - 4.5f * s },
+            { cx + 6.5f * s, cy },
+            { cx + 1.5f * s, cy + 4.5f * s }
+        };
+        g.DrawLines(&pen, head, 3);
         break;
     }
     case IDC_BTN_SHOW_R2L: {
-        // Crisp left arrow <-
-        MoveToEx(hdc, cx + s, cy, nullptr);
-        LineTo(hdc, cx - s + ScaleDpi(1), cy);
-        MoveToEx(hdc, cx - ScaleDpi(2), cy - ScaleDpi(5), nullptr);
-        LineTo(hdc, cx - s, cy);
-        LineTo(hdc, cx - ScaleDpi(2), cy + ScaleDpi(5));
+        g.DrawLine(&pen, cx + 6.5f * s, cy, cx - 6.0f * s, cy);
+        Gdiplus::PointF head[3] = {
+            { cx - 1.5f * s, cy - 4.5f * s },
+            { cx - 6.5f * s, cy },
+            { cx - 1.5f * s, cy + 4.5f * s }
+        };
+        g.DrawLines(&pen, head, 3);
         break;
     }
     case IDC_BTN_SHOW_EQ: {
-        // Crisp equal =
-        MoveToEx(hdc, cx - s + ScaleDpi(1), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, cx + s - ScaleDpi(1), cy - ScaleDpi(3));
-        MoveToEx(hdc, cx - s + ScaleDpi(1), cy + ScaleDpi(3), nullptr);
-        LineTo(hdc, cx + s - ScaleDpi(1), cy + ScaleDpi(3));
+        g.DrawLine(&pen, cx - 5.5f * s, cy - 2.9f * s, cx + 5.5f * s, cy - 2.9f * s);
+        g.DrawLine(&pen, cx - 5.5f * s, cy + 2.9f * s, cx + 5.5f * s, cy + 2.9f * s);
         break;
     }
     case IDC_BTN_SHOW_DIFF: {
-        // Crisp not-equal !=
-        MoveToEx(hdc, cx - s + ScaleDpi(1), cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, cx + s - ScaleDpi(1), cy - ScaleDpi(3));
-        MoveToEx(hdc, cx - s + ScaleDpi(1), cy + ScaleDpi(3), nullptr);
-        LineTo(hdc, cx + s - ScaleDpi(1), cy + ScaleDpi(3));
-        MoveToEx(hdc, cx - ScaleDpi(3), cy + ScaleDpi(6), nullptr);
-        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(6));
+        g.DrawLine(&pen, cx - 5.5f * s, cy - 2.9f * s, cx + 5.5f * s, cy - 2.9f * s);
+        g.DrawLine(&pen, cx - 5.5f * s, cy + 2.9f * s, cx + 5.5f * s, cy + 2.9f * s);
+        g.DrawLine(&pen, cx - 3.0f * s, cy + 5.8f * s, cx + 3.0f * s, cy - 5.8f * s);
         break;
     }
     case IDC_BTN_SHOW_DUPS: {
-        // Overlapping pair of squares (duplicates present on both sides)
-        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
-        SelectObject(hdc, thinPen);
-        // Back square (top-right)
-        MoveToEx(hdc, cx - ScaleDpi(3), cy - ScaleDpi(4), nullptr);
-        LineTo(hdc, cx - ScaleDpi(3), cy - ScaleDpi(7));
-        LineTo(hdc, cx + ScaleDpi(7), cy - ScaleDpi(7));
-        LineTo(hdc, cx + ScaleDpi(7), cy + ScaleDpi(3));
-        LineTo(hdc, cx + ScaleDpi(4), cy + ScaleDpi(3));
-        // Front square (bottom-left)
-        Rectangle(hdc, cx - ScaleDpi(7), cy - ScaleDpi(3), cx + ScaleDpi(3), cy + ScaleDpi(7));
-        SelectObject(hdc, pen);
-        DeleteObject(thinPen);
+        Gdiplus::GraphicsPath backPath;
+        AddRoundRectPath(backPath, cx - 2.3f * s, cy - 6.5f * s, 8.8f * s, 8.8f * s, 1.8f * s);
+        g.DrawPath(&thinPen, &backPath);
+
+        Gdiplus::GraphicsPath frontPath;
+        AddRoundRectPath(frontPath, cx - 6.5f * s, cy - 2.3f * s, 8.8f * s, 8.8f * s, 1.8f * s);
+        g.FillPath(&bgBr, &frontPath);
+        g.DrawPath(&thinPen, &frontPath);
         break;
     }
     case IDC_BTN_SHOW_SINGLES: {
-        // Single clean square with inner dot (present on one side only)
-        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
-        SelectObject(hdc, thinPen);
-        Rectangle(hdc, cx - ScaleDpi(6), cy - ScaleDpi(6), cx + ScaleDpi(6), cy + ScaleDpi(6));
-        SelectObject(hdc, brFill);
-        SelectObject(hdc, GetStockObject(NULL_PEN));
-        Ellipse(hdc, cx - ScaleDpi(2), cy - ScaleDpi(2), cx + ScaleDpi(3), cy + ScaleDpi(3));
-        SelectObject(hdc, pen);
-        SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        DeleteObject(thinPen);
+        Gdiplus::GraphicsPath sqPath;
+        AddRoundRectPath(sqPath, cx - 5.8f * s, cy - 5.8f * s, 11.6f * s, 11.6f * s, 2.2f * s);
+        g.DrawPath(&thinPen, &sqPath);
+        g.FillEllipse(&fillBr, cx - 2.2f * s, cy - 2.2f * s, 4.4f * s, 4.4f * s);
         break;
     }
     case IDC_CHK_SUBDIRS: {
-        // Folder with nested subfolder branch icon
-        HPEN thinPen = CreatePen(PS_SOLID, std::max(1, MulDiv(15, g_app.dpi, 960)), col);
-        SelectObject(hdc, thinPen);
-        // Top parent folder tab + body
-        MoveToEx(hdc, cx - ScaleDpi(7), cy - ScaleDpi(7), nullptr);
-        LineTo(hdc, cx - ScaleDpi(2), cy - ScaleDpi(7));
-        LineTo(hdc, cx, cy - ScaleDpi(5));
-        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(5));
-        LineTo(hdc, cx + ScaleDpi(3), cy - ScaleDpi(1));
-        LineTo(hdc, cx - ScaleDpi(7), cy - ScaleDpi(1));
-        LineTo(hdc, cx - ScaleDpi(7), cy - ScaleDpi(7));
-        // L-branch descending to child folder
-        MoveToEx(hdc, cx - ScaleDpi(4), cy - ScaleDpi(1), nullptr);
-        LineTo(hdc, cx - ScaleDpi(4), cy + ScaleDpi(5));
-        LineTo(hdc, cx - ScaleDpi(1), cy + ScaleDpi(5));
-        // Child folder box
-        Rectangle(hdc, cx - ScaleDpi(1), cy + ScaleDpi(1), cx + ScaleDpi(8), cy + ScaleDpi(8));
-        SelectObject(hdc, pen);
-        DeleteObject(thinPen);
+        Gdiplus::PointF topFolder[7] = {
+            { cx - 6.5f * s, cy - 6.0f * s },
+            { cx - 2.0f * s, cy - 6.0f * s },
+            { cx - 0.5f * s, cy - 4.3f * s },
+            { cx + 3.5f * s, cy - 4.3f * s },
+            { cx + 3.5f * s, cy - 0.2f * s },
+            { cx - 6.5f * s, cy - 0.2f * s },
+            { cx - 6.5f * s, cy - 6.0f * s }
+        };
+        g.DrawLines(&thinPen, topFolder, 7);
+
+        Gdiplus::PointF branch[3] = {
+            { cx - 3.6f * s, cy - 0.2f * s },
+            { cx - 3.6f * s, cy + 4.4f * s },
+            { cx - 0.6f * s, cy + 4.4f * s }
+        };
+        g.DrawLines(&thinPen, branch, 3);
+
+        Gdiplus::GraphicsPath childPath;
+        AddRoundRectPath(childPath, cx - 0.4f * s, cy + 1.1f * s, 7.2f * s, 5.8f * s, 1.3f * s);
+        g.DrawPath(&thinPen, &childPath);
         break;
     }
     case IDC_CHK_ASYMMETRIC: {
-        // One-way mirror arrow hitting vertical mirror wall: ->|
-        MoveToEx(hdc, cx - s, cy, nullptr);
-        LineTo(hdc, cx + ScaleDpi(2), cy);
-        MoveToEx(hdc, cx - ScaleDpi(1), cy - ScaleDpi(4), nullptr);
-        LineTo(hdc, cx + ScaleDpi(3), cy);
-        LineTo(hdc, cx - ScaleDpi(1), cy + ScaleDpi(4));
-        // Mirror vertical wall on right
-        MoveToEx(hdc, cx + ScaleDpi(6), cy - ScaleDpi(7), nullptr);
-        LineTo(hdc, cx + ScaleDpi(6), cy + ScaleDpi(7));
+        g.DrawLine(&pen, cx - 6.5f * s, cy, cx + 2.0f * s, cy);
+        Gdiplus::PointF head[3] = {
+            { cx - 1.5f * s, cy - 3.8f * s },
+            { cx + 2.3f * s, cy },
+            { cx - 1.5f * s, cy + 3.8f * s }
+        };
+        g.DrawLines(&pen, head, 3);
+        g.DrawLine(&pen, cx + 5.8f * s, cy - 6.0f * s, cx + 5.8f * s, cy + 6.0f * s);
         break;
     }
     case IDC_BTN_COMPARE: {
-        // Opposing horizontal arrows (compare)
-        const int cs = ScaleDpi(5);
-        MoveToEx(hdc, cx - cs, cy - ScaleDpi(3), nullptr);
-        LineTo(hdc, cx + cs, cy - ScaleDpi(3));
-        MoveToEx(hdc, cx + ScaleDpi(2), cy - ScaleDpi(6), nullptr);
-        LineTo(hdc, cx + cs, cy - ScaleDpi(3));
-        LineTo(hdc, cx + ScaleDpi(2), cy);
+        Gdiplus::Pen cPen(ToGdipColor(col), 1.65f * s);
+        cPen.SetStartCap(Gdiplus::LineCapRound);
+        cPen.SetEndCap(Gdiplus::LineCapRound);
+        cPen.SetLineJoin(Gdiplus::LineJoinRound);
 
-        MoveToEx(hdc, cx + cs, cy + ScaleDpi(3), nullptr);
-        LineTo(hdc, cx - cs, cy + ScaleDpi(3));
-        MoveToEx(hdc, cx - ScaleDpi(2), cy, nullptr);
-        LineTo(hdc, cx - cs, cy + ScaleDpi(3));
-        LineTo(hdc, cx - ScaleDpi(2), cy + ScaleDpi(6));
+        g.DrawLine(&cPen, cx - 5.2f * s, cy - 2.9f * s, cx + 5.0f * s, cy - 2.9f * s);
+        Gdiplus::PointF topHead[3] = {
+            { cx + 2.0f * s, cy - 5.6f * s },
+            { cx + 5.2f * s, cy - 2.9f * s },
+            { cx + 2.0f * s, cy - 0.2f * s }
+        };
+        g.DrawLines(&cPen, topHead, 3);
+
+        g.DrawLine(&cPen, cx + 5.2f * s, cy + 2.9f * s, cx - 5.0f * s, cy + 2.9f * s);
+        Gdiplus::PointF botHead[3] = {
+            { cx - 2.0f * s, cy + 0.2f * s },
+            { cx - 5.2f * s, cy + 2.9f * s },
+            { cx - 2.0f * s, cy + 5.6f * s }
+        };
+        g.DrawLines(&cPen, botHead, 3);
         break;
     }
     case IDC_BTN_SYNC: {
-        // Crisp filled play/execute triangle for Synchronize
-        POINT tri[3] = {
-            { cx - ScaleDpi(4), cy - ScaleDpi(6) },
-            { cx + ScaleDpi(5), cy },
-            { cx - ScaleDpi(4), cy + ScaleDpi(6) }
+        Gdiplus::PointF tri[3] = {
+            { cx - 3.8f * s, cy - 5.4f * s },
+            { cx + 5.2f * s, cy },
+            { cx - 3.8f * s, cy + 5.4f * s }
         };
-        SelectObject(hdc, brFill);
-        SelectObject(hdc, GetStockObject(NULL_PEN));
-        Polygon(hdc, tri, 3);
-        SelectObject(hdc, pen);
-        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        g.FillPolygon(&fillBr, tri, 3);
         break;
     }
     case IDC_BTN_PAUSE: {
-        SelectObject(hdc, brFill);
-        SelectObject(hdc, GetStockObject(NULL_PEN));
         if (isPausedState) {
-            // Resume triangle (play)
-            POINT tri[3] = {
-                { cx - ScaleDpi(4), cy - ScaleDpi(6) },
-                { cx + ScaleDpi(6), cy },
-                { cx - ScaleDpi(4), cy + ScaleDpi(6) }
+            Gdiplus::PointF tri[3] = {
+                { cx - 3.6f * s, cy - 5.6f * s },
+                { cx + 5.6f * s, cy },
+                { cx - 3.6f * s, cy + 5.6f * s }
             };
-            Polygon(hdc, tri, 3);
+            g.FillPolygon(&fillBr, tri, 3);
         } else {
-            // Pause double vertical bars
-            Rectangle(hdc, cx - ScaleDpi(5), cy - ScaleDpi(6), cx - ScaleDpi(1), cy + ScaleDpi(7));
-            Rectangle(hdc, cx + ScaleDpi(2), cy - ScaleDpi(6), cx + ScaleDpi(6), cy + ScaleDpi(7));
+            Gdiplus::GraphicsPath b1, b2;
+            AddRoundRectPath(b1, cx - 4.7f * s, cy - 5.4f * s, 3.2f * s, 10.8f * s, 1.0f * s);
+            AddRoundRectPath(b2, cx + 1.5f * s, cy - 5.4f * s, 3.2f * s, 10.8f * s, 1.0f * s);
+            g.FillPath(&fillBr, &b1);
+            g.FillPath(&fillBr, &b2);
         }
-        SelectObject(hdc, pen);
-        SelectObject(hdc, GetStockObject(NULL_BRUSH));
         break;
     }
     case IDC_BTN_CANCEL: {
-        // Crisp X cancel cross
-        const int xs = ScaleDpi(5);
-        MoveToEx(hdc, cx - xs, cy - xs, nullptr);
-        LineTo(hdc, cx + xs + ScaleDpi(1), cy + xs + ScaleDpi(1));
-        MoveToEx(hdc, cx + xs, cy - xs, nullptr);
-        LineTo(hdc, cx - xs - ScaleDpi(1), cy + xs + ScaleDpi(1));
+        g.DrawLine(&pen, cx - 4.8f * s, cy - 4.8f * s, cx + 4.8f * s, cy + 4.8f * s);
+        g.DrawLine(&pen, cx + 4.8f * s, cy - 4.8f * s, cx - 4.8f * s, cy + 4.8f * s);
+        break;
+    }
+    case IDC_PK_BTN_GO: {
+        Gdiplus::PointF shaft[3] = {
+            { cx + 4.8f * s, cy - 4.5f * s },
+            { cx + 4.8f * s, cy + 2.0f * s },
+            { cx - 4.8f * s, cy + 2.0f * s }
+        };
+        g.DrawLines(&pen, shaft, 3);
+        Gdiplus::PointF head[3] = {
+            { cx - 1.6f * s, cy - 1.2f * s },
+            { cx - 5.0f * s, cy + 2.0f * s },
+            { cx - 1.6f * s, cy + 5.2f * s }
+        };
+        g.DrawLines(&pen, head, 3);
+        break;
+    }
+    case IDC_PK_BTN_UP: {
+        g.DrawLine(&pen, cx, cy + 5.2f * s, cx, cy - 4.8f * s);
+        Gdiplus::PointF head[3] = {
+            { cx - 3.6f * s, cy - 1.4f * s },
+            { cx, cy - 5.0f * s },
+            { cx + 3.6f * s, cy - 1.4f * s }
+        };
+        g.DrawLines(&pen, head, 3);
         break;
     }
     default:
         break;
     }
-
-    SelectObject(hdc, oldBr);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
-    DeleteObject(brFill);
 }
 
 void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     if (!dis || dis->CtlType != ODT_BUTTON) return;
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+
     const int id = static_cast<int>(dis->CtlID);
     const bool dark = g_app.darkMode;
     const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
@@ -4506,7 +4713,6 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
     const COLORREF parentBg = dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
 
-    // Determine toggle state for filters, options, and extension chips
     bool isToggle = false;
     bool isChecked = false;
     bool isToolbarSquareToggle = false;
@@ -4540,158 +4746,147 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         if (!disabled) {
             bgCol = pressed ? ACCENT_BLUE_PRESS : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
             borderCol = ACCENT_BLUE_BORDER;
-            textCol = RGB(255, 255, 255);
+            textCol = RGB(244, 247, 250);
             useBold = true;
         } else {
-            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 230, 235);
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 232, 238);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
             textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
         }
     } else if (id == IDC_BTN_SYNC) {
         if (!disabled) {
             bgCol = pressed ? ACCENT_GREEN_PRESS : (hovered ? ACCENT_GREEN_HOVER : ACCENT_GREEN);
-            borderCol = bgCol;
-            textCol = RGB(255, 255, 255);
+            borderCol = ACCENT_GREEN_BORDER;
+            textCol = RGB(244, 248, 244);
             useBold = true;
         } else {
-            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 230, 235);
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(228, 232, 238);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
             textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
         }
     } else if (id == IDC_BTN_PAUSE) {
         if (disabled) {
-            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 239, 244);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
-            textCol = dark ? RGB(102, 106, 118) : RGB(166, 170, 180);
+            textCol = dark ? RGB(102, 110, 124) : RGB(166, 174, 186);
         } else if (isPausedNow) {
             bgCol = pressed ? ACCENT_AMBER_PRESS : (hovered ? ACCENT_AMBER_HOVER : ACCENT_AMBER);
             borderCol = ACCENT_AMBER_HOVER;
-            textCol = RGB(255, 255, 255);
+            textCol = RGB(255, 252, 246);
             useBold = true;
         } else {
-            bgCol = pressed ? ACCENT_AMBER_PRESS : (hovered ? ACCENT_AMBER : (dark ? RGB(54, 46, 34) : RGB(254, 243, 199)));
+            bgCol = pressed ? ACCENT_AMBER_PRESS : (hovered ? ACCENT_AMBER : (dark ? RGB(54, 48, 42) : RGB(248, 239, 226)));
             borderCol = ACCENT_AMBER;
-            textCol = hovered ? RGB(255, 255, 255) : (dark ? RGB(251, 191, 36) : RGB(180, 83, 9));
+            textCol = hovered ? RGB(255, 252, 246) : (dark ? RGB(232, 186, 134) : RGB(156, 100, 54));
         }
     } else if (id == IDC_BTN_CANCEL) {
         if (disabled) {
-            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 239, 244);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
-            textCol = dark ? RGB(102, 106, 118) : RGB(166, 170, 180);
+            textCol = dark ? RGB(102, 110, 124) : RGB(166, 174, 186);
         } else {
             bgCol = pressed ? ACCENT_RED_PRESS : (hovered ? ACCENT_RED_HOVER : ACCENT_RED);
-            borderCol = hovered ? ACCENT_RED_HOVER : ACCENT_RED;
-            textCol = RGB(255, 255, 255);
+            borderCol = hovered ? ACCENT_RED_HOVER : RGB(202, 116, 124);
+            textCol = RGB(252, 244, 245);
             useBold = true;
         }
     } else if (isToggle) {
         if (isChecked) {
             bgCol = pressed ? ACCENT_BLUE_PRESS : (hovered ? ACCENT_BLUE_HOVER : ACCENT_BLUE);
             borderCol = dark ? ACCENT_BLUE_BORDER : ACCENT_BLUE_PRESS;
-            textCol = RGB(255, 255, 255);
+            textCol = RGB(244, 247, 250);
             useBold = true;
         } else {
             bgCol = dark
                 ? (hovered ? DARK_BTN_HOVER : DARK_SURFACE_COLOR)
                 : (hovered ? LIGHT_BTN_HOVER : LIGHT_SURFACE_COLOR);
             borderCol = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
-            textCol = dark ? RGB(144, 148, 160) : RGB(108, 114, 126);
+            textCol = dark ? RGB(148, 156, 170) : RGB(106, 114, 128);
         }
         if (disabled) {
             if (isChecked) {
-                bgCol = dark ? RGB(30, 58, 112) : RGB(147, 197, 253);
-                borderCol = dark ? RGB(59, 98, 170) : RGB(147, 197, 253);
-                textCol = dark ? RGB(196, 210, 236) : RGB(255, 255, 255);
+                bgCol = dark ? RGB(54, 72, 94) : RGB(168, 188, 212);
+                borderCol = dark ? RGB(78, 102, 132) : RGB(168, 188, 212);
+                textCol = dark ? RGB(196, 208, 222) : RGB(255, 255, 255);
             } else {
-                bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
-                textCol = dark ? RGB(86, 90, 100) : RGB(170, 172, 180);
+                bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 239, 244);
+                textCol = dark ? RGB(92, 98, 112) : RGB(170, 176, 186);
             }
         }
     } else {
         if (disabled) {
-            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 238, 242);
+            bgCol = dark ? DARK_SURFACE_COLOR : RGB(236, 239, 244);
             textCol = dark ? DARK_MUTED_TEXT : LIGHT_MUTED_TEXT;
         } else if (pressed) {
-            bgCol = dark ? RGB(42, 42, 47) : RGB(226, 229, 236);
+            bgCol = dark ? RGB(42, 46, 54) : RGB(224, 229, 236);
         } else if (hovered) {
             bgCol = dark ? DARK_BTN_HOVER : LIGHT_BTN_HOVER;
-            borderCol = dark ? RGB(94, 94, 106) : RGB(168, 174, 188);
+            borderCol = dark ? RGB(96, 106, 124) : RGB(164, 174, 190);
         }
     }
 
-    HBRUSH brOuter = CreateSolidBrush(parentBg);
-    FillRect(hdc, &rc, brOuter);
-    DeleteObject(brOuter);
-
-    HBRUSH brBtn = CreateSolidBrush(bgCol);
-    HPEN penBorder = CreatePen(PS_SOLID, 1, focused ? (dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER) : borderCol);
-    HGDIOBJ oldBr = SelectObject(hdc, brBtn);
-    HGDIOBJ oldPen = SelectObject(hdc, penBorder);
-    // border-radius: 7px -> ellipse diameter 14px in Win32 RoundRect
-    const int ellipse = isRounded7 ? ScaleDpi(14) : ScaleDpi(10);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, ellipse, ellipse);
-    SelectObject(hdc, oldBr);
-    SelectObject(hdc, oldPen);
-    DeleteObject(brBtn);
-    DeleteObject(penBorder);
-
+    const COLORREF drawBorder = focused ? (dark ? DARK_FOCUS_BORDER : LIGHT_FOCUS_BORDER) : borderCol;
+    const float radius = isRounded7 ? ScaleDpiF(7.0f) : ScaleDpiF(5.0f);
     const std::wstring text = GetWindowTextStr(dis->hwndItem);
-    HGDIOBJ oldFont = SelectObject(hdc, (useBold && g_app.hFontBold) ? g_app.hFontBold : g_app.hFont);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, textCol);
 
-    if (isToolbarSquareToggle || id == IDC_BTN_PAUSE || id == IDC_BTN_CANCEL) {
-        const int cx = (rc.left + rc.right) / 2;
-        const int cy = (rc.top + rc.bottom) / 2;
-        DrawToolbarVectorIcon(hdc, cx, cy, id, textCol, isPausedNow);
-    } else if (id == IDC_BTN_COMPARE || id == IDC_BTN_SYNC) {
-        SIZE sz{};
-        GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
-        const int iconW = ScaleDpi(14);
-        const int iconGap = ScaleDpi(6);
-        const int totalW = iconW + iconGap + static_cast<int>(sz.cx);
-        const int startX = rc.left + std::max(ScaleDpi(6), static_cast<int>((rc.right - rc.left) - totalW) / 2);
-        const int cy = (rc.top + rc.bottom) / 2;
-        DrawToolbarVectorIcon(hdc, startX + iconW / 2, cy, id, textCol, false);
+    HDC memDc = CreateCompatibleDC(hdc);
+    HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
 
-        RECT lblRc{ startX + iconW + iconGap, rc.top, rc.right - ScaleDpi(6), rc.bottom };
-        DrawTextW(hdc, text.c_str(), -1, &lblRc, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-    } else if (id == IDC_PK_BTN_GO) {
-        const int cx = (rc.left + rc.right) / 2;
-        const int cy = (rc.top + rc.bottom) / 2;
-        const int span = ScaleDpi(5);
-        const int head = ScaleDpi(3);
-        HPEN penG = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), textCol);
-        HGDIOBJ oldP = SelectObject(hdc, penG);
-        MoveToEx(hdc, cx + span, cy - span, nullptr);
-        LineTo(hdc, cx + span, cy + ScaleDpi(2));
-        LineTo(hdc, cx - span, cy + ScaleDpi(2));
-        LineTo(hdc, cx - span + head, cy + ScaleDpi(2) - head);
-        MoveToEx(hdc, cx - span, cy + ScaleDpi(2), nullptr);
-        LineTo(hdc, cx - span + head, cy + ScaleDpi(2) + head);
-        SelectObject(hdc, oldP);
-        DeleteObject(penG);
-    } else if (id == IDC_PK_BTN_UP) {
-        const int cx = (rc.left + rc.right) / 2;
-        const int cy = (rc.top + rc.bottom) / 2;
-        const int span = ScaleDpi(5);
-        const int head = ScaleDpi(3);
-        HPEN penG = CreatePen(PS_SOLID, std::max(2, ScaleDpi(2)), textCol);
-        HGDIOBJ oldP = SelectObject(hdc, penG);
-        MoveToEx(hdc, cx, cy + span, nullptr);
-        LineTo(hdc, cx, cy - span);
-        LineTo(hdc, cx - head, cy - span + head);
-        MoveToEx(hdc, cx, cy - span, nullptr);
-        LineTo(hdc, cx + head, cy - span + head);
-        SelectObject(hdc, oldP);
-        DeleteObject(penG);
-    } else {
-        RECT txtRc = rc;
-        InflateRect(&txtRc, -ScaleDpi(4), -ScaleDpi(1));
-        DrawTextW(hdc, text.c_str(), -1, &txtRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    {
+        Gdiplus::Graphics g(memDc);
+        g.Clear(ToGdipColor(parentBg));
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+        Gdiplus::GraphicsPath btnPath;
+        AddRoundRectPath(btnPath, 0.5f, 0.5f, static_cast<float>(w) - 1.5f, static_cast<float>(h) - 1.5f, radius);
+        Gdiplus::SolidBrush fillBr(ToGdipColor(bgCol));
+        Gdiplus::Pen borderPen(ToGdipColor(drawBorder), 1.0f);
+        g.FillPath(&fillBr, &btnPath);
+        g.DrawPath(&borderPen, &btnPath);
+
+        if (isToolbarSquareToggle || id == IDC_BTN_PAUSE || id == IDC_BTN_CANCEL || id == IDC_PK_BTN_GO || id == IDC_PK_BTN_UP) {
+            DrawToolbarVectorIconGdip(g, static_cast<float>(w) * 0.5f, static_cast<float>(h) * 0.5f, id, textCol, bgCol, isPausedNow);
+        } else if (id == IDC_BTN_COMPARE || id == IDC_BTN_SYNC) {
+            HGDIOBJ oldF = SelectObject(memDc, (useBold && g_app.hFontBold) ? g_app.hFontBold : g_app.hFont);
+            SIZE sz{};
+            GetTextExtentPoint32W(memDc, text.c_str(), static_cast<int>(text.size()), &sz);
+            SelectObject(memDc, oldF);
+
+            const int iconW = ScaleDpi(14);
+            const int iconGap = ScaleDpi(6);
+            const int totalW = iconW + iconGap + static_cast<int>(sz.cx);
+            const int startX = std::max(ScaleDpi(6), (w - totalW) / 2);
+            DrawToolbarVectorIconGdip(g, static_cast<float>(startX + iconW / 2), static_cast<float>(h) * 0.5f, id, textCol, bgCol, false);
+        }
     }
 
-    SelectObject(hdc, oldFont);
+    if (!(isToolbarSquareToggle || id == IDC_BTN_PAUSE || id == IDC_BTN_CANCEL || id == IDC_PK_BTN_GO || id == IDC_PK_BTN_UP)) {
+        HGDIOBJ oldFont = SelectObject(memDc, (useBold && g_app.hFontBold) ? g_app.hFontBold : g_app.hFont);
+        SetBkMode(memDc, TRANSPARENT);
+        SetTextColor(memDc, textCol);
+
+        if (id == IDC_BTN_COMPARE || id == IDC_BTN_SYNC) {
+            SIZE sz{};
+            GetTextExtentPoint32W(memDc, text.c_str(), static_cast<int>(text.size()), &sz);
+            const int iconW = ScaleDpi(14);
+            const int iconGap = ScaleDpi(6);
+            const int totalW = iconW + iconGap + static_cast<int>(sz.cx);
+            const int startX = std::max(ScaleDpi(6), (w - totalW) / 2);
+            RECT lblRc{ startX + iconW + iconGap, 0, w - ScaleDpi(6), h };
+            DrawTextW(memDc, text.c_str(), -1, &lblRc, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        } else {
+            RECT txtRc{ ScaleDpi(4), ScaleDpi(1), w - ScaleDpi(4), h - ScaleDpi(1) };
+            DrawTextW(memDc, text.c_str(), -1, &txtRc, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        SelectObject(memDc, oldFont);
+    }
+
+    BitBlt(hdc, rc.left, rc.top, w, h, memDc, 0, 0, SRCCOPY);
+    SelectObject(memDc, oldBmp);
+    DeleteObject(memBmp);
+    DeleteDC(memDc);
 }
 
 LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
@@ -4723,11 +4918,11 @@ LRESULT HandleListViewCustomDraw(NMLVCUSTOMDRAW* cd) {
 
         COLORREF textCol = dark ? DARK_TEXT_COLOR : LIGHT_TEXT_COLOR;
         switch (item.action) {
-        case SyncAction::CopyL2R:     textCol = dark ? RGB(82, 214, 108)  : RGB(14, 128, 52);  break;
-        case SyncAction::CopyR2L:     textCol = dark ? RGB(92, 172, 255)  : RGB(0, 90, 196);   break;
-        case SyncAction::Conflict:    textCol = dark ? RGB(255, 102, 102) : RGB(196, 30, 30);  break;
-        case SyncAction::DeleteRight: textCol = dark ? RGB(255, 82, 82)   : RGB(160, 16, 16);  break;
-        case SyncAction::Equal:       textCol = dark ? RGB(170, 174, 182) : RGB(96, 100, 108); break;
+        case SyncAction::CopyL2R:     textCol = dark ? RGB(163, 190, 140) : RGB(42, 120, 68);  break; // Nord Aurora green
+        case SyncAction::CopyR2L:     textCol = dark ? RGB(136, 192, 208) : RGB(54, 98, 142);  break; // Nord Frost blue
+        case SyncAction::Conflict:    textCol = dark ? RGB(208, 135, 112) : RGB(180, 68, 52);  break; // Nord Aurora orange
+        case SyncAction::DeleteRight: textCol = dark ? RGB(191, 97, 106)  : RGB(156, 44, 52);  break; // Nord Aurora red
+        case SyncAction::Equal:       textCol = dark ? RGB(148, 156, 170) : RGB(96, 104, 118); break;
         case SyncAction::Ignore:      textCol = dark ? RGB(122, 125, 134) : RGB(142, 146, 156); break;
         }
 
@@ -5004,32 +5199,28 @@ void CreateMainControls(HWND hwnd) {
         g_app.hInst, nullptr);
 
     g_app.hToolTip = CreateWindowExW(
-        WS_EX_TOPMOST,
-        TOOLTIPS_CLASSW,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        TOOLTIP_WND_CLASS,
         nullptr,
-        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
-        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        WS_POPUP,
+        0, 0, 10, 10,
         hwnd, nullptr, g_app.hInst, nullptr);
-    if (g_app.hToolTip) {
-        SendMessageW(g_app.hToolTip, TTM_SETMAXTIPWIDTH, 0, ScaleDpi(320));
-        SendMessageW(g_app.hToolTip, TTM_SETDELAYTIME, TTDT_INITIAL, 300);
-        SendMessageW(g_app.hToolTip, TTM_ACTIVATE, TRUE, 0);
-        AddToolTip(g_app.hToolTip, g_app.hBtnBrowseLeft, tr.tipBrowseLeft);
-        AddToolTip(g_app.hToolTip, g_app.hBtnSwap, tr.tipSwap);
-        AddToolTip(g_app.hToolTip, g_app.hBtnBrowseRight, tr.tipBrowseRight);
-        AddToolTip(g_app.hToolTip, g_app.hBtnCompare, tr.tipCompare);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowL2R, tr.tipShowL2R);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowR2L, tr.tipShowR2L);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowDiff, tr.tipShowDiff);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowEq, tr.tipShowEq);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowDups, tr.tipShowDups);
-        AddToolTip(g_app.hToolTip, g_app.hBtnShowSingles, tr.tipShowSingles);
-        AddToolTip(g_app.hToolTip, g_app.hChkSubdirs, tr.tipSubdirs);
-        AddToolTip(g_app.hToolTip, g_app.hChkAsymmetric, tr.tipAsymmetric);
-        AddToolTip(g_app.hToolTip, g_app.hBtnSync, tr.tipSync);
-        AddToolTip(g_app.hToolTip, g_app.hBtnPause, tr.tipPause);
-        AddToolTip(g_app.hToolTip, g_app.hBtnCancel, tr.tipCancel);
-    }
+    g_app.tipTexts.clear();
+    AddToolTip(g_app.hToolTip, g_app.hBtnBrowseLeft, tr.tipBrowseLeft);
+    AddToolTip(g_app.hToolTip, g_app.hBtnSwap, tr.tipSwap);
+    AddToolTip(g_app.hToolTip, g_app.hBtnBrowseRight, tr.tipBrowseRight);
+    AddToolTip(g_app.hToolTip, g_app.hBtnCompare, tr.tipCompare);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowL2R, tr.tipShowL2R);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowR2L, tr.tipShowR2L);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowDiff, tr.tipShowDiff);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowEq, tr.tipShowEq);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowDups, tr.tipShowDups);
+    AddToolTip(g_app.hToolTip, g_app.hBtnShowSingles, tr.tipShowSingles);
+    AddToolTip(g_app.hToolTip, g_app.hChkSubdirs, tr.tipSubdirs);
+    AddToolTip(g_app.hToolTip, g_app.hChkAsymmetric, tr.tipAsymmetric);
+    AddToolTip(g_app.hToolTip, g_app.hBtnSync, tr.tipSync);
+    AddToolTip(g_app.hToolTip, g_app.hBtnPause, tr.tipPause);
+    AddToolTip(g_app.hToolTip, g_app.hBtnCancel, tr.tipCancel);
 
     for (HWND ctrl : {
         g_app.hEditLeft, g_app.hBtnBrowseLeft, g_app.hBtnSwap, g_app.hEditRight, g_app.hBtnBrowseRight,
@@ -5071,8 +5262,8 @@ void ApplyMainTheme() {
     ApplyDwmDarkTitleBar(g_app.hMain, dark);
 
     ApplyUxTheme(g_app.hAcPopup, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-    if (g_app.hToolTip) {
-        ApplyUxTheme(g_app.hToolTip, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    if (g_app.hToolTip && IsWindowVisible(g_app.hToolTip)) {
+        InvalidateRect(g_app.hToolTip, nullptr, FALSE);
     }
     ApplyListViewTheme(g_app.hListView, dark);
     RedrawWindow(g_app.hMain, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -5095,12 +5286,32 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_SIZE:
         HideAutoCompletePopup();
+        HideCustomToolTip();
         LayoutControls();
         return 0;
 
     case WM_MOVE:
         HideAutoCompletePopup();
+        HideCustomToolTip();
         return 0;
+
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            HideCustomToolTip();
+        }
+        break;
+
+    case WM_MOUSEMOVE: {
+        // Allows tooltips to appear even on disabled child buttons (e.g., Pause/Cancel while idle)
+        POINT pt{ static_cast<SHORT>(LOWORD(lParam)), static_cast<SHORT>(HIWORD(lParam)) };
+        HWND hit = ChildWindowFromPointEx(hwnd, pt, CWP_SKIPINVISIBLE);
+        if (hit && hit != hwnd && g_app.tipTexts.find(hit) != g_app.tipTexts.end()) {
+            ScheduleCustomToolTip(hit);
+        } else {
+            HideCustomToolTip();
+        }
+        break;
+    }
 
     case WM_PAINT: {
         PAINTSTRUCT ps{};
@@ -5110,7 +5321,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         // Subtle vertical dividers between toolbar logical groups
         if (g_app.toolbarDividerBottom > g_app.toolbarDividerTop) {
-            const COLORREF divCol = g_app.darkMode ? RGB(66, 66, 76) : RGB(210, 214, 224);
+            const COLORREF divCol = g_app.darkMode ? RGB(67, 74, 89) : RGB(203, 210, 222);
             HPEN penDiv = CreatePen(PS_SOLID, 1, divCol);
             HGDIOBJ oldPen = SelectObject(hdc, penDiv);
             for (int dx : g_app.toolbarDividerX) {
@@ -5202,6 +5413,27 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     }
 
     case WM_TIMER: {
+        if (wParam == TIMER_TOOLTIP_SHOW) {
+            KillTimer(hwnd, TIMER_TOOLTIP_SHOW);
+            if (g_app.hTipPending) {
+                ShowCustomToolTipFor(g_app.hTipPending);
+            }
+            return 0;
+        }
+        if (wParam == TIMER_TOOLTIP_POLL) {
+            if (!g_app.hTipTarget || !IsWindow(g_app.hTipTarget) || !IsWindowVisible(g_app.hTipTarget)) {
+                HideCustomToolTip();
+                return 0;
+            }
+            POINT cur{};
+            GetCursorPos(&cur);
+            RECT btnRc{};
+            GetWindowRect(g_app.hTipTarget, &btnRc);
+            if (!PtInRect(&btnRc, cur)) {
+                HideCustomToolTip();
+            }
+            return 0;
+        }
         const LangStrings& tr = Tr();
         if (wParam == TIMER_SCAN_UI && g_app.isScanning.load()) {
             const double sec = static_cast<double>(GetTickCount64() - g_app.scanStartTick) / 1000.0;
@@ -5699,10 +5931,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         }
         SaveUserPreferences();
         HideAutoCompletePopup();
+        HideCustomToolTip();
         if (g_app.hToolTip) {
             DestroyWindow(g_app.hToolTip);
             g_app.hToolTip = nullptr;
         }
+        g_app.tipTexts.clear();
         RemoveWindowSubclass(g_app.hEditLeft, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1);
         RemoveWindowSubclass(g_app.hListView, ListViewSubclassProc, 1);
@@ -5750,6 +5984,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES;
     InitCommonControlsEx(&icc);
+
+    ULONG_PTR gdipToken = 0;
+    Gdiplus::GdiplusStartupInput gdipInput;
+    Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
 
     g_app.hInst = hInstance;
     g_app.lang = DetectSystemLanguage();
@@ -5842,6 +6080,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     wcPicker.lpszClassName = PICKER_WND_CLASS;
     RegisterClassExW(&wcPicker);
 
+    WNDCLASSEXW wcTip{};
+    wcTip.cbSize = sizeof(wcTip);
+    wcTip.lpfnWndProc = CustomToolTipWndProc;
+    wcTip.hInstance = hInstance;
+    wcTip.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wcTip.lpszClassName = TOOLTIP_WND_CLASS;
+    RegisterClassExW(&wcTip);
+
     const std::wstring windowTitle = std::wstring(L"TwinDisk v") + TWINDISK_VERSION_STR + L" - " + Tr().appSubtitle;
 
     HWND hMain = CreateWindowExW(
@@ -5894,5 +6140,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
     if (g_app.hBrushDarkRowAlt) DeleteObject(g_app.hBrushDarkRowAlt);
     if (g_app.hBrushLightBg) DeleteObject(g_app.hBrushLightBg);
     if (g_app.hBrushLightEdit) DeleteObject(g_app.hBrushLightEdit);
+    if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
     return static_cast<int>(msg.wParam);
 }
