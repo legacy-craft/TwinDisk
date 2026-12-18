@@ -8,6 +8,10 @@
 
 Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
+<p align="center">
+  <img src="assets/screenshot.png" alt="TwinDisk v1.0 UI" width="850">
+</p>
+
 ---
 
 ## Key Features
