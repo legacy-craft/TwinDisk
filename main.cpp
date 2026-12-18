@@ -1615,6 +1615,56 @@ LRESULT HandleHeaderCustomDraw(HWND hHeader, NMLVCUSTOMDRAW* cd, int sortCol = -
     return CDRF_DODEFAULT;
 }
 
+LRESULT CALLBACK HeaderSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    if (uMsg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, HeaderSubclassProc, uIdSubclass);
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+    }
+    if (uMsg == WM_ERASEBKGND) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(g_app.darkMode ? DARK_HEADER_COLOR : LIGHT_HEADER_COLOR);
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+        return 1;
+    }
+    if (uMsg == WM_PAINT) {
+        const LRESULT r = DefSubclassProc(hwnd, uMsg, wParam, lParam);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int fillLeft = 0;
+        const int count = Header_GetItemCount(hwnd);
+        for (int i = 0; i < count; ++i) {
+            RECT itemRc{};
+            if (Header_GetItemRect(hwnd, i, &itemRc)) {
+                fillLeft = std::max(fillLeft, static_cast<int>(itemRc.right));
+            }
+        }
+        if (fillLeft < rc.right) {
+            HDC hdc = GetDC(hwnd);
+            if (hdc) {
+                const bool dark = g_app.darkMode;
+                const COLORREF hdrBg = dark ? DARK_HEADER_COLOR : LIGHT_HEADER_COLOR;
+                const COLORREF hdrBorder = dark ? DARK_BORDER_COLOR : LIGHT_BORDER_COLOR;
+                RECT tail{ fillLeft, rc.top, rc.right, rc.bottom };
+                HBRUSH bg = CreateSolidBrush(hdrBg);
+                FillRect(hdc, &tail, bg);
+                DeleteObject(bg);
+                HPEN sepPen = CreatePen(PS_SOLID, 1, hdrBorder);
+                HGDIOBJ oldPen = SelectObject(hdc, sepPen);
+                MoveToEx(hdc, tail.left, tail.bottom - 1, nullptr);
+                LineTo(hdc, tail.right, tail.bottom - 1);
+                SelectObject(hdc, oldPen);
+                DeleteObject(sepPen);
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        return r;
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
 void HideCustomToolTip() {
     if (g_app.hMain) {
         KillTimer(g_app.hMain, TIMER_TOOLTIP_SHOW);
@@ -2633,6 +2683,25 @@ void SortPickerEntries(FolderPickerState& st) {
     });
 }
 
+void UpdatePickerListColumnWidths(FolderPickerState& st) {
+    if (!st.hList) return;
+    RECT cli{};
+    GetClientRect(st.hList, &cli);
+    const int clientW = cli.right - cli.left;
+    if (clientW <= 0) return;
+
+    const int colDateW = ScaleDpi(130);
+    const int colTypeW = ScaleDpi(115);
+    const int colNameW = std::max(ScaleDpi(110), clientW - colDateW - colTypeW);
+    ListView_SetColumnWidth(st.hList, 0, colNameW);
+    ListView_SetColumnWidth(st.hList, 1, colDateW);
+    ListView_SetColumnWidth(st.hList, 2, colTypeW);
+
+    if (HWND hHdr = ListView_GetHeader(st.hList)) {
+        InvalidateRect(hHdr, nullptr, FALSE);
+    }
+}
+
 void RefreshPickerListItems(FolderPickerState& st) {
     SendMessageW(st.hList, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(st.hList);
@@ -2650,6 +2719,7 @@ void RefreshPickerListItems(FolderPickerState& st) {
         ListView_SetItemState(st.hList, 0, LVIS_FOCUSED, LVIS_FOCUSED);
     }
     SendMessageW(st.hList, WM_SETREDRAW, TRUE, 0);
+    UpdatePickerListColumnWidths(st);
     InvalidateRect(st.hList, nullptr, FALSE);
 }
 
@@ -2938,12 +3008,7 @@ void PickerLayout(FolderPickerState& st, int w, int h) {
     MoveWindow(st.hTree, pad, bodyTop, treeW, bodyH, TRUE);
     MoveWindow(st.hList, listX, bodyTop, listW, bodyH, TRUE);
 
-    const int colDateW = ScaleDpi(130);
-    const int colTypeW = ScaleDpi(115);
-    const int colNameW = std::max(ScaleDpi(110), listW - colDateW - colTypeW - ScaleDpi(22));
-    ListView_SetColumnWidth(st.hList, 0, colNameW);
-    ListView_SetColumnWidth(st.hList, 1, colDateW);
-    ListView_SetColumnWidth(st.hList, 2, colTypeW);
+    UpdatePickerListColumnWidths(st);
 
     const int selLblTop = bodyTop + bodyH + ScaleDpi(6);
     MoveWindow(st.hLblSelected, pad, selLblTop, bodyW, ScaleDpi(20), TRUE);
@@ -3392,6 +3457,9 @@ bool ShowCustomFolderPicker(HWND hOwner, const std::wstring& initialDir, std::ws
 
     SetWindowSubclass(st.hEditPath, PickerEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&st));
     SetWindowSubclass(st.hList, PickerListSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&st));
+    if (HWND hHdr = ListView_GetHeader(st.hList)) {
+        SetWindowSubclass(hHdr, HeaderSubclassProc, 1, 0);
+    }
     SetWindowSubclass(st.hTree, PickerTreeSubclassProc, 1, 0);
     for (HWND btn : { st.hBtnGo, st.hBtnUp, st.hBtnOk, st.hBtnCancel }) {
         SetWindowSubclass(btn, OwnerButtonSubclassProc, 1, 0);
@@ -3564,6 +3632,35 @@ void SortFilteredIndices() {
     });
 }
 
+void UpdateMainListColumnWidths() {
+    if (!g_app.hListView) return;
+    RECT cli{};
+    GetClientRect(g_app.hListView, &cli);
+    const int clientW = cli.right - cli.left;
+    if (clientW <= 0) return;
+
+    const int actionW = ScaleDpi(68);
+    const int dateW = ScaleDpi(130);
+    const int sizeW = ScaleDpi(95);
+    const int fixedW = actionW + dateW * 2 + sizeW * 2;
+    const int availNameW = clientW - fixedW;
+    const int minNameW = ScaleDpi(120);
+    const int leftNameW = std::max(minNameW, availNameW / 2);
+    const int rightNameW = std::max(minNameW, clientW - fixedW - leftNameW);
+
+    ListView_SetColumnWidth(g_app.hListView, 0, leftNameW);
+    ListView_SetColumnWidth(g_app.hListView, 1, sizeW);
+    ListView_SetColumnWidth(g_app.hListView, 2, dateW);
+    ListView_SetColumnWidth(g_app.hListView, 3, actionW);
+    ListView_SetColumnWidth(g_app.hListView, 4, dateW);
+    ListView_SetColumnWidth(g_app.hListView, 5, sizeW);
+    ListView_SetColumnWidth(g_app.hListView, 6, rightNameW);
+
+    if (HWND hHdr = ListView_GetHeader(g_app.hListView)) {
+        InvalidateRect(hHdr, nullptr, FALSE);
+    }
+}
+
 void ApplyFilters() {
     const bool showL2R = g_app.showL2R;
     const bool showEq = g_app.showEq;
@@ -3614,6 +3711,7 @@ void ApplyFilters() {
 
     SortFilteredIndices();
     ListView_SetItemCountEx(g_app.hListView, static_cast<int>(g_app.filteredIndices.size()), LVSICF_NOSCROLL);
+    UpdateMainListColumnWidths();
     InvalidateRect(g_app.hListView, nullptr, FALSE);
     UpdateStatusLabel();
 }
@@ -3787,18 +3885,7 @@ void LayoutControls() {
     const int listW = std::max(ScaleDpi(200), w - pad * 2);
     MoveWindow(g_app.hListView, pad, listY, listW, listH, TRUE);
 
-    const int actionW = ScaleDpi(68);
-    const int dateW = ScaleDpi(130);
-    const int sizeW = ScaleDpi(95);
-    const int nameW = std::max(ScaleDpi(120), (listW - actionW - dateW * 2 - sizeW * 2 - ScaleDpi(22)) / 2);
-
-    ListView_SetColumnWidth(g_app.hListView, 0, nameW);
-    ListView_SetColumnWidth(g_app.hListView, 1, sizeW);
-    ListView_SetColumnWidth(g_app.hListView, 2, dateW);
-    ListView_SetColumnWidth(g_app.hListView, 3, actionW);
-    ListView_SetColumnWidth(g_app.hListView, 4, dateW);
-    ListView_SetColumnWidth(g_app.hListView, 5, sizeW);
-    ListView_SetColumnWidth(g_app.hListView, 6, nameW);
+    UpdateMainListColumnWidths();
 
     InvalidateRect(g_app.hMain, &g_app.rcEditLeftBox, FALSE);
     InvalidateRect(g_app.hMain, &g_app.rcEditRightBox, FALSE);
@@ -5239,6 +5326,9 @@ void CreateMainControls(HWND hwnd) {
     SetWindowSubclass(g_app.hEditLeft, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hEditRight, PathEditSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hListView, ListViewSubclassProc, 1, 0);
+    if (HWND hHdr = ListView_GetHeader(g_app.hListView)) {
+        SetWindowSubclass(hHdr, HeaderSubclassProc, 1, 0);
+    }
     SetWindowSubclass(g_app.hAcPopup, AutoCompleteListSubclassProc, 1, 0);
     SetWindowSubclass(g_app.hProgress, ProgressSubclassProc, 1, 0);
     for (HWND btn : {
