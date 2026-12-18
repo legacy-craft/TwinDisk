@@ -4,7 +4,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)
 ![Development](https://img.shields.io/badge/Development-AI--Assisted-lightgrey.svg)
 
-**TwinDisk** is a lightweight, high-performance native Win32 C++20 folder synchronizer engineered for local drives and high-latency SMB/VPN network shares (such as `Z:\`), with zero external runtime dependencies and zero reliance on `explorer.exe`.
+**TwinDisk** is a lightweight, high-performance native Win32 C++20 folder synchronizer engineered for local drives and high-latency SMB/VPN network shares, with zero external runtime dependencies and zero reliance on `explorer.exe`.
 
 Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
