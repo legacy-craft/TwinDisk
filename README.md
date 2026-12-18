@@ -4,7 +4,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)
 ![Development](https://img.shields.io/badge/Development-AI--Assisted-lightgrey.svg)
 
-**TwinDisk** is a lightweight, high-performance native Win32 C++20 single-folder synchronizer engineered for local drives and high-latency SMB/VPN network shares (such as `Z:\`), with zero external runtime dependencies and zero reliance on `explorer.exe`.
+**TwinDisk** is a lightweight, high-performance native Win32 C++20 folder synchronizer engineered for local drives and high-latency SMB/VPN network shares (such as `Z:\`), with zero external runtime dependencies and zero reliance on `explorer.exe`.
 
 Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
@@ -14,24 +14,26 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
 - **Pure Native Win32 C++20 (Zero Dependencies):** Built exclusively with standard Win32 APIs (`user32`, `gdi32`, `comctl32` v6 Visual Styles, `shell32`, `advapi32`). No Qt, wxWidgets, MFC, .NET, or external DLLs.
 - **No `explorer.exe` Dependency:** Designed to run reliably even in minimal or alternative Windows shells. Never calls `SHBrowseForFolder`, `IFileOpenDialog`, `SHFileOperation`, or `IShellFolder`.
-  - Direct editable path boxes with `WM_DROPFILES` Drag & Drop and pure-Win32 `Tab` / dropdown filesystem autocomplete.
-  - Command-line support: `TwinDisk.exe "<left_dir>" "<right_dir>"`.
-  - Custom pure-Win32 modal folder picker with expandable drive/folder tree (`SysTreeView32`) and folder list (`SysListView32`) powered by `GetLogicalDriveStringsW` and `FindFirstFileExW`.
-- **Native Windows 10/11 Dark Mode Support:** Automatically adapts borders, `ListView` rows, headers, tree controls, and dropdowns to the active Windows theme.
-- **Fast Non-Recursive Parallel Scanner (VPN / SMB Optimized):**
-  - Scans Left and Right folders simultaneously on parallel threads using `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`), skipping subdirectories and avoiding shell icon extraction latency.
+  - Direct editable path boxes with `WM_DROPFILES` Drag & Drop and non-blocking pure-Win32 Bash-style `Tab` / `Shift+Tab` filesystem autocomplete (longest-common-prefix expansion and navigable dropdown).
+  - Command-line support: `TwinDisk.exe "<left_dir>" "<right_dir>"` and language override `--lang=en` (or `/lang:en`, `-l en`).
+  - Custom pure-Win32 modal folder picker (`SysTreeView32` + `SysListView32`) powered by `GetLogicalDriveStringsW` and `FindFirstFileExW`, remembering your last path, auto-expanding the tree to the current/deepest existing directory, and supporting sorting by **`Date Modified`** (newest-first on click) to locate recent work immediately.
+- **Native Windows 10/11 Dark Mode Support:** Automatically adapts borders, rounded input fields, `ListView` rows, headers, tree controls, progress overlay, and dropdowns to the active Windows theme.
+- **Fast Parallel Scanner (VPN / SMB Optimized):**
+  - Scans Left and Right folders simultaneously on parallel threads using `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) with live elapsed timer, file/folder counters, and instant `Cancel`.
+  - Flat single-folder mode by default, plus an optional **`Subdirs`** toggle (off by default) for occasional recursive checks (safely skipping directory reparse points).
+  - Supports comparing against an uncreated destination folder (when its drive or SMB share root is reachable) and creates the target directory chain automatically on sync.
   - 2-second timestamp tolerance (`20000000` 100ns units) to avoid false diffs between local NTFS and remote SMB shares.
-- **Interactive Filtering & Dynamic Extension Bar:**
-  - Status toggle buttons (`L->R`, `Equal`, `Diff`, `R->L`) plus `Duplicates` and `Singles` toggles.
+- **Compact Interactive Filtering & Dynamic Extension Bar:**
+  - Compact `Show:` bar (`L->R`, `Equal`, `Diff`, `R->L`) plus `Duplicates` and `Singles` toggles.
   - **Asymmetric (Mirror) mode** to mark orphan files on the right for deletion (`X`).
   - **Dynamic extension toggle bar** automatically generated from the unique file extensions found in the scanned folders (with `[ All ]` toggle, automatic multi-row wrapping, and automatic exclusion of trailing numeric PTC Creo revision suffixes such as `.1`, `.22`, `.697` so `.prt.N`/`.drw.N` group cleanly under `.prt`/`.drw`).
   - Virtual `ListView` (`LVS_OWNERDATA`) with `NM_CUSTOMDRAW` color coding and click / `Space` action cycling (`->` / `<-` / `Ignore`).
-- **4-Thread Parallel Copy Engine:**
+- **4-Thread Safe-Staging Copy Engine & Live ETA:**
   - Synchronizes **only the currently visible, filtered files** with active actions.
-  - Uses a 4-worker thread pool with `CopyFileExW` (`COPY_FILE_NO_BUFFERING` for files > 10 MB, with automatic fallback) and exact `SetFileTime` timestamp preservation.
-- **Multilingual UI (6 Languages):**
-  - Built-in support for **English**, **Français**, **Italiano**, **Español**, **Deutsch**, and **Svenska**.
-  - Automatically detects the Windows UI language on first launch and persists user selection in `HKCU\Software\TwinDisk`.
+  - Uses a 4-worker thread pool with long-path (`\\?\` / `\\?\UNC\`) handling, atomic staging (`~td_<pid>_<seq>.tmp` -> byte-size verification -> `SetFileTime` preservation -> `MoveFileExW` write-through replace with lock retries), and automatic `.tmp` cleanup on failure or cancellation.
+  - Real-time byte-level progress bar with throughput readout (`MB/s` / `KB/s`) and smoothed **ETA** estimate.
+- **Automatic OS Language Detection (6 Languages):**
+  - Automatically follows the Windows UI language (**English**, **Français**, **Italiano**, **Español**, **Deutsch**, **Svenska**, defaulting to **English** if unsupported) with zero manual UI clutter, and persists last-used paths and picker sort preferences in `HKCU\Software\TwinDisk`.
 
 ---
 
@@ -41,7 +43,7 @@ Licensed under the **GNU General Public License v3.0 (GPLv3)**.
 - Windows 10 / 11 (x64)
 - Visual Studio 2022 (or Build Tools for Visual Studio) with the **Desktop development with C++** workload
 
-### Compile Portable Executable (MSVC x64)
+### Compile Executable (MSVC x64)
 Open **x64 Native Tools Command Prompt for VS** and run:
 
 ```cmd
@@ -60,11 +62,11 @@ The installer uses a fixed `AppId` GUID, detects any previously installed versio
 
 ## Usage
 
-1. Enter, drag & drop, or browse (`...`) for the **Left** and **Right** folders.
-2. Click **Compare (F5)** (or press `F5` / `Enter`).
+1. Type (using `Tab` for Bash-style directory completion), drag & drop, or browse (`...`) for the **Left** and **Right** folders.
+2. Optionally check **Subdirs** for a recursive comparison, then click **Compare (F5)** (or press `F5` / `Enter`).
 3. Use the **Show** filters, **Asymmetric (Mirror)** option, and **Extension** buttons to narrow down the files to sync.
 4. Click any row (or press `Space`) to manually override an individual file's sync direction (`->`, `<-`, `Ignore`).
-5. Click **Synchronize** to execute the operation across the currently visible filtered files.
+5. Click **Synchronize** to execute the operation across the currently visible filtered files while monitoring throughput and ETA.
 
 ---
 
